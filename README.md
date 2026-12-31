@@ -26,7 +26,9 @@ et le publie depuis WordPress. L'application ne peut pas publier.
 - **Envoi en brouillon** : crée l'article en brouillon, puis le met à jour aux envois suivants. Si l'article a été publié
   ou programmé entre-temps, l'application refuse de l'écraser.
 - **Prêt à être relu** : la case envoie l'article au statut *En attente de relecture* (`pending`) au lieu de *Brouillon*.
-- **Mes brouillons** : liste des brouillons et articles en attente de l'autrice, pour en rouvrir un. Les blocs que
+- **Brouillons** : liste des brouillons et articles en attente de toute l'équipe, avec leur auteur, pour en rouvrir un.
+  WordPress décide de ce qui est visible : il faut le droit `edit_others_posts` (rôle *Éditeur*) pour voir ceux des
+  autres ; un compte *Auteur* ne voit que les siens. Les blocs que
   l'application ne sait pas reproduire à l'identique (colonnes, tableau, paragraphe centré…) sont gardés tels quels
   et affichés comme « modifiables seulement dans WordPress ».
 - **Notes de relecture** : les notes de l'éditeur WordPress (6.9 et suivants) sont lues à l'ouverture de l'article, au

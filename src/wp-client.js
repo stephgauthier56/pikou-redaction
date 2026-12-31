@@ -194,23 +194,45 @@ class WpClient {
     return { id: data.id, url: (large && large.source_url) || data.source_url, fullUrl: data.source_url };
   }
 
-  /** Mes articles pas encore publiés (brouillons et articles en attente de relecture). */
-  async listMyDrafts() {
+  /**
+   * Tous les articles pas encore publiés que le compte peut ouvrir. WordPress décide : un compte Éditeur voit
+   * ceux de toute l'équipe ; un compte Auteur seulement les siens (il lui manque le droit edit_others_posts).
+   */
+  async listDrafts() {
     if (!this.user) throw new WpError('Vous n’êtes plus connectée. Reconnectez-vous.', { code: 'not_logged_in' });
-    const { data } = await this.request('GET', 'wp/v2/posts', {
-      query: {
-        author: this.user.id, status: 'draft,pending', context: 'edit', per_page: 50,
-        orderby: 'modified', order: 'desc', _fields: 'id,title,status,modified,link'
-      }
-    });
-    const notes = await this.countOpenNotes((data || []).map(p => p.id));
-    return (data || []).map((p) => ({
+    const posts = [];
+    for (let page = 1; page <= 10; page++) {
+      const { data, headers } = await this.request('GET', 'wp/v2/posts', {
+        query: {
+          status: 'draft,pending', context: 'edit', per_page: 100, page,
+          orderby: 'modified', order: 'desc', _fields: 'id,author,title,status,modified'
+        }
+      });
+      posts.push(...(data || []));
+      if (page >= parseInt(headers.get('x-wp-totalpages') || '1', 10)) break;
+    }
+    const others = Array.from(new Set(posts.map(p => p.author))).filter(id => id && id !== this.user.id);
+    const [notes, names] = await Promise.all([this.countOpenNotes(posts.map(p => p.id)), this.authorNames(others)]);
+    return posts.map((p) => ({
       id: p.id,
+      mine: p.author === this.user.id,
+      author: p.author === this.user.id ? this.user.name : names.get(p.author) || '',
       openNotes: notes.get(p.id) || 0,
       title: decodeEntities((p.title && (p.title.raw ?? p.title.rendered)) || ''),
       status: p.status,
       modified: p.modified
     }));
+  }
+
+  /** Noms des auteurs. WordPress peut taire ceux qui n'ont encore rien publié : ils restent sans nom. */
+  async authorNames(ids) {
+    const names = new Map();
+    if (!ids.length) return names;
+    try {
+      const { data } = await this.request('GET', 'wp/v2/users', { query: { include: ids.join(','), per_page: 100, _fields: 'id,name' } });
+      for (const u of data || []) names.set(u.id, decodeEntities(u.name || ''));
+    } catch (e) { console.error('Noms des auteurs :', e.message); }
+    return names;
   }
 
   /** Toutes les pages d'une liste de notes (commentaires de type « note », WordPress 6.9 et suivants). */
@@ -231,8 +253,10 @@ class WpClient {
     const counts = new Map();
     if (!postIds.length) return counts;
     try {
-      for (const n of await this.listNotes({ post: postIds.join(','), status: 'hold', parent: 0, _fields: 'id,post' })) {
-        counts.set(n.post, (counts.get(n.post) || 0) + 1);
+      for (let i = 0; i < postIds.length; i += 100) {
+        for (const n of await this.listNotes({ post: postIds.slice(i, i + 100).join(','), status: 'hold', parent: 0, _fields: 'id,post' })) {
+          counts.set(n.post, (counts.get(n.post) || 0) + 1);
+        }
       }
     } catch (e) { console.error('Notes de relecture :', e.message); }
     return counts;
@@ -257,7 +281,7 @@ class WpClient {
     return Array.from(threads.values());
   }
 
-  /** Un de mes brouillons, avec son contenu brut (blocs Gutenberg) pour le rouvrir dans l'éditeur. */
+  /** Un brouillon, avec son contenu brut (blocs Gutenberg) pour le rouvrir dans l'éditeur. */
   async getDraft(id) {
     const { data: p } = await this.request('GET', 'wp/v2/posts/' + Number(id), {
       query: { context: 'edit', _fields: 'id,title,content,status,categories,featured_media,link' }

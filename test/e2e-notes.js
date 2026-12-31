@@ -1,6 +1,6 @@
 'use strict';
 /*
- * Test de bout en bout des notes de relecture contre le faux WordPress : nombre dans « Mes brouillons »,
+ * Test de bout en bout des notes de relecture contre le faux WordPress : nombre dans « Brouillons »,
  * surlignage, colonne, modification du texte annoté, notes ajoutées pendant la rédaction, conflit de texte.
  *   xvfb-run node test/e2e-notes.js [dossier-captures]
  */
@@ -66,7 +66,7 @@ const mark = (id, html) => '<mark class="wp-note" data-id="' + id + '">' + html 
     await page.waitForSelector('#editor-screen:not([hidden])');
     assert.ok(await page.isHidden('#notes-card'), 'pas de carte sans note');
 
-    // Mes brouillons : nombre de notes ouvertes
+    // Brouillons : nombre de notes ouvertes
     await page.click('#drafts-btn');
     await page.waitForSelector('.draft-row');
     assert.strictEqual(await page.textContent('.draft-row .tag.notes'), '3 notes de relecture');
@@ -159,6 +159,22 @@ const mark = (id, html) => '<mark class="wp-note" data-id="' + id + '">' + html 
     await page.click('#confirm-ok');
     await page.waitForFunction(() => document.getElementById('save-error').hidden && !window.__pikouTest.state.sending);
     assert.ok(saved().includes('Un titre déjà revu'), 'remplacé après accord');
+
+    // Compte Éditeur : les brouillons de l'équipe sont listés avec leur auteur
+    await page.click('#logout-btn');
+    await page.waitForSelector('#login-screen:not([hidden])');
+    await page.fill('#f-user', 'editrice');
+    await page.fill('#f-pass', 'eeee eeee eeee eeee eeee eeee');
+    await page.click('#login-btn');
+    await page.waitForSelector('#editor-screen:not([hidden])');
+    store.posts.set(301, { id: 301, author: 9, status: 'draft', title: 'Portrait d’une apicultrice', categories: [2], modified: '2026-12-30T09:00:00', content: p('Texte.') });
+    await page.click('#drafts-btn');
+    await page.waitForSelector('.draft-row');
+    assert.deepStrictEqual(await page.locator('#drafts-list h3').allTextContents(), ['Mes articles', 'Articles de l’équipe']);
+    assert.match(await page.textContent('.draft-row:has-text("Le marché")'), /Marie Autrice/);
+    await shot('brouillons-equipe');
+    await page.click('.draft-row:has-text("Le marché") button');
+    await page.waitForSelector('#notes-card:not([hidden])');
 
     // Nouvel article : plus aucune note
     await page.click('#new-btn');

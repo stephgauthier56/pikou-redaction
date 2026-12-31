@@ -181,7 +181,7 @@
     els.title.focus();
   }
 
-  /* ================= Mes brouillons ================= */
+  /* ================= Brouillons ================= */
 
   const draftsDialog = $('drafts-dialog');
 
@@ -202,7 +202,9 @@
       return;
     }
     if (!r.value.length) { list.textContent = 'Aucun article non publié sur le site.'; return; }
-    for (const d of r.value) {
+    const mine = r.value.filter(d => d.mine), others = r.value.filter(d => !d.mine);
+    for (const d of [...mine, ...others]) {
+      if (others.length && (d === mine[0] || d === others[0])) list.append(el('h3', { text: d.mine ? 'Mes articles' : 'Articles de l’équipe' }));
       const row = document.createElement('div');
       row.className = 'draft-row' + (d.id === state.postId ? ' current' : '');
       const info = document.createElement('div');
@@ -217,7 +219,7 @@
       tag.textContent = d.status === 'pending' ? 'En attente de relecture' : 'Brouillon';
       meta.append(tag);
       if (d.openNotes) meta.append(el('span', { className: 'tag notes', text: d.openNotes + (d.openNotes > 1 ? ' notes de relecture' : ' note de relecture') }));
-      meta.append('modifié le ' + formatDate(d.modified));
+      meta.append((d.mine ? '' : (d.author || 'Auteur inconnu') + ' · ') + 'modifié le ' + formatDate(d.modified));
       info.append(t, meta);
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -1459,7 +1461,7 @@
     if (!r.ok) { if (loud) toast(r.error, 6000); return false; }
     if (!state.uploads) {
       if (sameArticle(r.value)) adoptNotes(r.value);
-      else toast('Le texte de cet article a été modifié sur le site. Pour voir ces modifications : Mes brouillons, puis Recharger.', 9000);
+      else toast('Le texte de cet article a été modifié sur le site. Pour voir ces modifications : Brouillons, puis Recharger.', 9000);
     }
     return loadNotes(loud);
   }
@@ -1478,7 +1480,7 @@
       const why = 'Le texte de cet article a été modifié sur le site depuis que vous l’avez ouvert, peut-être par la personne qui relit.';
       if (auto || !(await confirmBox(why + ' Envoyer quand même ? (Votre version remplacera ces modifications.)', 'Remplacer'))) {
         state.sendQueued = false;
-        showError(els.saveError, why + ' Rien n’a été envoyé. Pour repartir de la version du site : Mes brouillons, puis Recharger.');
+        showError(els.saveError, why + ' Rien n’a été envoyé. Pour repartir de la version du site : Brouillons, puis Recharger.');
         return false;
       }
     }

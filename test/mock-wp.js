@@ -13,7 +13,8 @@ function escapeHtml(s) {
 function createMockWp({ users, siteName } = {}) {
   const accounts = users || {
     autrice: { password: 'abcd efgh ijkl mnop qrst uvwx', id: 7, name: 'Marie Autrice', roles: ['author'], caps: { edit_posts: true, upload_files: true } },
-    contributrice: { password: 'zzzz zzzz zzzz zzzz zzzz zzzz', id: 8, name: 'Julie Contributrice', roles: ['contributor'], caps: { edit_posts: true, upload_files: false } }
+    contributrice: { password: 'zzzz zzzz zzzz zzzz zzzz zzzz', id: 8, name: 'Julie Contributrice', roles: ['contributor'], caps: { edit_posts: true, upload_files: false } },
+    editrice: { password: 'eeee eeee eeee eeee eeee eeee', id: 9, name: 'Nina Éditrice', roles: ['editor'], caps: { edit_posts: true, upload_files: true, edit_others_posts: true } }
   };
   const store = {
     categories: [
@@ -69,6 +70,11 @@ function createMockWp({ users, siteName } = {}) {
     if (route === '/wp/v2/users/me') {
       return send(200, { id: user.id, name: user.name, username: user.username, roles: user.roles, capabilities: user.caps });
     }
+    if (route === '/wp/v2/users' && req.method === 'GET') {
+      const ids = (url.searchParams.get('include') || '').split(',').map(Number);
+      return send(200, Object.values(accounts).filter(a => ids.includes(a.id)).map(a => ({ id: a.id, name: a.name })));
+    }
+    const canEdit = (p) => p.author === user.id || !!user.caps.edit_others_posts;
     if (route === '/wp/v2/categories' && req.method === 'GET') {
       const per = Math.min(parseInt(url.searchParams.get('per_page') || '10', 10), 100);
       const page = parseInt(url.searchParams.get('page') || '1', 10);
@@ -102,7 +108,7 @@ function createMockWp({ users, siteName } = {}) {
       const q = url.searchParams;
       if (q.get('type') !== 'note') return send(200, []);
       const ids = (q.get('post') || '').split(',').filter(Boolean).map(Number);
-      if (!ids.length || ids.some(i => !store.posts.get(i) || store.posts.get(i).author !== user.id)) return send(403, { code: 'rest_forbidden_context', message: 'Pas le droit' });
+      if (!ids.length || ids.some(i => !store.posts.get(i) || !canEdit(store.posts.get(i)))) return send(403, { code: 'rest_forbidden_context', message: 'Pas le droit' });
       const list = store.notes.filter(n => ids.includes(n.post)
         && (q.get('status') === 'all' || n.status === q.get('status'))
         && (!q.has('parent') || n.parent === Number(q.get('parent'))));
@@ -124,7 +130,7 @@ function createMockWp({ users, siteName } = {}) {
       if (pm[1]) {
         const p = store.posts.get(Number(pm[1]));
         if (!p) return send(404, { code: 'rest_post_invalid_id', message: 'ID invalide' });
-        if (p.author !== user.id) return send(403, { code: 'rest_cannot_edit', message: 'Pas le droit' });
+        if (!canEdit(p)) return send(403, { code: 'rest_cannot_edit', message: 'Pas le droit' });
         if (req.method === 'GET') return send(200, view(p));
         Object.assign(p, body, { modified: new Date().toISOString().slice(0, 19) });
         return send(200, view(p));
@@ -133,7 +139,7 @@ function createMockWp({ users, siteName } = {}) {
         const statuses = (url.searchParams.get('status') || 'publish').split(',');
         const author = Number(url.searchParams.get('author'));
         const list = [...store.posts.values()]
-          .filter(p => statuses.includes(p.status) && (!author || p.author === author) && p.author === user.id)
+          .filter(p => statuses.includes(p.status) && (!author || p.author === author) && canEdit(p))
           .sort((x, y) => String(y.modified).localeCompare(String(x.modified)));
         return send(200, list.map(view), { 'X-WP-Total': String(list.length), 'X-WP-TotalPages': '1' });
       }
