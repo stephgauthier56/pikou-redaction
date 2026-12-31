@@ -1,4 +1,4 @@
-# Pikou Rédaction (version 0.3.2)
+# Pikou Rédaction (version 0.4.0)
 
 Petite application de bureau pour que les autrices de **pikoupanez.info** écrivent leurs articles
 sans passer par l'interface de WordPress. L'article arrive **en brouillon** sur le site ; l'équipe le relit
@@ -91,12 +91,12 @@ l'en-tête `Authorization` ou une extension de sécurité.
 
 La notice illustrée pour les autrices est dans `Pikou-Redaction-notice.pdf`.
 
-**Windows** : lancer `Pikou-Redaction-0.3.2-Windows-x64-installation.exe` (si SmartScreen s'affiche : *Informations complémentaires › Exécuter quand même*). Une version sans installation est aussi fournie (`…-Windows-x64-portable.zip`, lancer `pikou-redaction.exe`).
+**Windows** : lancer `Pikou-Redaction-0.4.0-Windows-x64-installation.exe` (si SmartScreen s'affiche : *Informations complémentaires › Exécuter quand même*). Une version sans installation est aussi fournie (`…-Windows-x64-portable.zip`, lancer `pikou-redaction.exe`).
 
 **Mac (Intel ou Apple Silicon)** :
 
-1. Ouvrir `Pikou-Redaction-0.3.2-mac.dmg` et glisser **Pikou Rédaction** sur le raccourci *Applications*
-   (ou décompresser `Pikou-Redaction-0.3.2-mac-universel.zip`).
+1. Ouvrir `Pikou-Redaction-0.4.0-mac.dmg` et glisser **Pikou Rédaction** sur le raccourci *Applications*
+   (ou décompresser `Pikou-Redaction-0.4.0-mac-universel.zip`).
 2. Premier lancement : l'app n'est pas encore signée par un compte développeur Apple, macOS la bloque.
    Ouvrir **Réglages Système > Confidentialité et sécurité**, en bas : **Ouvrir quand même** à côté de « Pikou Rédaction ».
    (Autre possibilité dans le Terminal : `xattr -dr com.apple.quarantine "/Applications/Pikou Rédaction.app"`.)
@@ -154,7 +154,7 @@ Installateur Windows (installation par utilisateur, sans droits administrateur, 
 désinstallation depuis les Paramètres) : avec NSIS (`makensis`),
 
 ```bash
-makensis -DVERSION=0.3.2 -DSRC=<dossier dist/…-win32-x64> -DOUT=Pikou-Redaction-installation.exe \
+makensis -DVERSION=0.4.0 -DSRC=<dossier dist/…-win32-x64> -DOUT=Pikou-Redaction-installation.exe \
          -DICON=build/icon.ico scripts/installer-windows.nsi
 ```
 

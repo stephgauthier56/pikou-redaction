@@ -10,7 +10,7 @@ const out=process.argv[2], img=process.argv[3];
  await new Promise(r=>server.listen(0,r)); const site='http://localhost:'+server.address().port;
  const ud=fs.mkdtempSync(path.join(os.tmpdir(),'pk-'));
  const app=await electron.launch({executablePath:require('electron'),args:[path.join(__dirname,'../..'),'--user-data-dir='+ud,'--no-sandbox','--force-device-scale-factor=2']});
- const p=await app.firstWindow();
+ const p=await app.firstWindow(); p.setDefaultTimeout(8000);
  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1180,800));
  await p.waitForTimeout(500);
  await p.fill('#f-user','marie'); 
@@ -43,11 +43,20 @@ const out=process.argv[2], img=process.argv[3];
  await p.locator('.sidebar').screenshot({path:out+'/colonne.png'});
  await p.click('#save-btn'); await p.waitForSelector('#draft-status.ok');
  await p.evaluate(()=>{document.querySelector('.sidebar').scrollTop=0;}); await p.waitForTimeout(300);
- await p.locator('.sidebar .card').first().screenshot({path:out+'/envoye.png'});
- store.posts.set(990,{id:990,author:7,status:'pending',title:'Assemblée générale du comité des fêtes',content:'',modified:'2026-12-02T18:20:00'});
+ await p.locator('.sidebar .card:has(#save-btn)').screenshot({path:out+'/envoye.png'});
+ const para=(h,id)=>'<!-- wp:paragraph'+(id?' {"metadata":{"noteId":['+id+']}}':'')+' -->\n<p>'+h+'</p>\n<!-- /wp:paragraph -->';
+ store.posts.set(990,{id:990,author:7,status:'pending',title:'Assemblée générale du comité des fêtes',categories:[2],modified:'2026-12-02T18:20:00',content:[
+  para('Le comité des fêtes tient son assemblée générale <mark class="wp-note" data-id="1">vendredi soir</mark>, à la salle polyvalente.',1),
+  para('Au programme : le bilan de l’année, l’élection du bureau et le calendrier des animations.'),
+  para('Un verre de l’amitié clôturera la soirée.',2)].join('\n\n')});
+ const note=(id,parent,author_name,content)=>store.notes.push({id,post:990,parent,status:'hold',content,author_name,date:'2026-12-02T18:2'+id+':00'});
+ note(1,0,'Stéphane','Préciser la date et l’heure.'); note(3,1,'Marie Autrice','C’est le 11 décembre à 20 h.'); note(2,0,'Stéphane','Ajouter un contact pour les nouveaux bénévoles ?');
  await p.click('#drafts-btn'); await p.waitForSelector('#drafts-list .draft-row'); await p.waitForTimeout(300);
  await p.locator('#drafts-dialog').screenshot({path:out+'/brouillons.png'});
- await p.click('#drafts-close');
+ await p.click('#drafts-list .draft-row:has-text("Assemblée générale") button'); await p.waitForSelector('#notes-card:not([hidden])'); await p.waitForTimeout(500);
+ await p.evaluate(()=>{document.getElementById('toast').hidden=true;document.querySelector('.sidebar').scrollTop=0;document.getElementById('notes-card').scrollIntoView({block:'nearest'});});
+ await p.screenshot({path:out+'/notes.png'});
+ await p.click('#drafts-btn'); await p.click('#drafts-list .draft-row:has-text("marché de Noël") button'); await p.waitForSelector('#content figure[data-wp-id]');
  // lien
  await p.evaluate(()=>{const w=document.createTreeWalker(document.getElementById('content'),NodeFilter.SHOW_TEXT);let t;while((t=w.nextNode())&&!t.nodeValue.includes('chorale'));const i=t.nodeValue.indexOf('chorale');const r=document.createRange();r.setStart(t,i);r.setEnd(t,i+7);const s=getSelection();s.removeAllRanges();s.addRange(r);});
  await p.keyboard.press('Control+k'); await p.fill('#link-url','https://www.ecole-exemple.fr'); await p.waitForTimeout(200);

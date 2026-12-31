@@ -6,6 +6,8 @@ et les numéros de version suivent le [versionnage sémantique](https://semver.o
 
 ## [Non publié]
 
+## [0.4.0] – 2026-12-31
+
 ### Ajouté
 - **Notes de relecture** : les notes posées dans l'éditeur de WordPress (6.9 et suivants) s'affichent dans l'application.
   Le passage annoté est surligné, une carte « Notes de relecture » liste les remarques et leurs réponses,
@@ -154,7 +156,8 @@ et les numéros de version suivent le [versionnage sémantique](https://semver.o
 - Envoi en brouillon uniquement, mise à jour du même brouillon, refus d'écraser un article publié entre-temps.
 - Sauvegarde locale du texte en cours.
 
-[Non publié]: https://github.com/stephgauthier56/pikou-redaction/compare/v0.3.2...main
+[Non publié]: https://github.com/stephgauthier56/pikou-redaction/compare/v0.4.0...main
+[0.4.0]: https://github.com/stephgauthier56/pikou-redaction/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/stephgauthier56/pikou-redaction/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/stephgauthier56/pikou-redaction/compare/v0.3.0...v0.3.1
 [0.3.0]: https://gitlab.com/stephgauthier56390/pikou-redaction/-/compare/v0.2.4...v0.3.0
