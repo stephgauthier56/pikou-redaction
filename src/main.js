@@ -263,6 +263,7 @@ handle('wp:upload', async ({ bytes, filename, mimeType }) => {
 handle('wp:saveDraft', async (post) => (await requireClient()).saveDraft(post));
 handle('wp:drafts', async () => (await requireClient()).listMyDrafts());
 handle('wp:getDraft', async (id) => (await requireClient()).getDraft(id));
+handle('wp:getNotes', async (id) => (await requireClient()).getNotes(id));
 
 /* ---------- Photos HEIC (iPhone) : décodées ici, l'interface les convertit en JPEG ---------- */
 

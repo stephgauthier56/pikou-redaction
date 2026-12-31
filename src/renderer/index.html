@@ -113,6 +113,18 @@
     </section>
 
     <aside class="sidebar">
+      <div class="card" id="notes-card" hidden>
+        <div class="notes-head">
+          <h2>Notes de relecture <span id="notes-count" class="tag pending"></span></h2>
+          <button id="notes-refresh" type="button" class="ghost" title="Chercher les nouvelles notes sur le site">Actualiser</button>
+        </div>
+        <div id="notes-list" class="notes-list"></div>
+        <details id="notes-resolved" class="notes-resolved" hidden>
+          <summary></summary>
+          <div class="notes-list"></div>
+        </details>
+        <p class="hint">Cliquez sur une note pour voir le passage. Pour répondre ou la marquer comme résolue, <button id="notes-wp" type="button" class="link">ouvrez l'article dans WordPress</button>.</p>
+      </div>
       <div class="card">
         <h2>Envoi</h2>
         <p id="draft-status" class="status">Pas encore envoyé sur le site.</p>

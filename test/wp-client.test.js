@@ -131,3 +131,33 @@ test('coupure réseau signalée comme telle', async () => {
     await assert.rejects(() => author().login(), (e) => e.code === 'network');
   } finally { store.offline = false; }
 });
+
+test('notes de relecture : fils, réponses, résolution et nombre de notes ouvertes', async () => {
+  const c = author();
+  await c.login();
+  const a = await c.saveDraft({ title: 'Annoté', content: 'A' });
+  const b = await c.saveDraft({ title: 'Sans note', content: 'B' });
+  assert.strictEqual(a.content, 'A');
+  const note = (id, parent, status, content, meta) => store.notes.push({ id, post: a.id, parent, status, content, author_name: 'L&rsquo;équipe &amp; co', date: '2026-12-31T10:40:15', ...(meta ? { meta } : {}) });
+  note(1, 0, 'hold', 'Préciser la date');
+  note(2, 1, 'hold', 'Réponse');
+  note(3, 0, 'approved', 'Résolue');
+  note(4, 3, 'approved', '', { _wp_note_status: 'resolved' });
+  for (let i = 10; i < 130; i++) note(i, 1, 'hold', 'r' + i); // plus d'une page
+  const threads = await c.getNotes(a.id);
+  assert.deepStrictEqual(threads.map(t => [t.id, t.resolved, t.replies.length]), [[1, false, 121], [3, true, 1]]);
+  assert.strictEqual(threads[1].replies[0].event, 'resolved');
+  const list = await c.listMyDrafts();
+  assert.strictEqual(list.find(d => d.id === a.id).openNotes, 1);
+  assert.strictEqual(list.find(d => d.id === b.id).openNotes, 0);
+  store.notes.length = 0;
+});
+
+test('notes refusées par le site : la liste des brouillons reste disponible', async () => {
+  const c = author();
+  await c.login();
+  const listNotes = c.listNotes;
+  c.listNotes = async () => { throw new Error('refusé'); };
+  assert.ok((await c.listMyDrafts()).length);
+  c.listNotes = listNotes;
+});

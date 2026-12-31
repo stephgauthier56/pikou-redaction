@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('pikou', {
   saveDraft: call('wp:saveDraft'),
   drafts: call('wp:drafts'),
   getDraft: call('wp:getDraft'),
+  getNotes: call('wp:getNotes'),
   reconnect: call('wp:reconnect'),
   decodeHeic: call('image:decodeHeic'),
   pendingSave: call('pending:save'),

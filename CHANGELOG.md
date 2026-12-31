@@ -6,6 +6,18 @@ et les numéros de version suivent le [versionnage sémantique](https://semver.o
 
 ## [Non publié]
 
+### Ajouté
+- **Notes de relecture** : les notes posées dans l'éditeur de WordPress (6.9 et suivants) s'affichent dans l'application.
+  Le passage annoté est surligné, une carte « Notes de relecture » liste les remarques et leurs réponses,
+  et « Mes brouillons » indique le nombre de notes ouvertes. Les notes résolues sont repliées, sans surlignage.
+  Pour répondre à une note ou la résoudre, il faut encore passer par WordPress.
+- Un passage annoté reste **modifiable** dans l'application et garde sa note quand l'article est renvoyé, y compris
+  s'il devient un titre, une liste ou une citation. Les notes posées sur le site pendant la rédaction sont reprises à l'envoi.
+
+### Modifié
+- Avant de mettre à jour un article, l'application vérifie que son texte n'a pas été changé sur le site entre-temps
+  (par la personne qui relit, par exemple). Si c'est le cas, elle demande avant de le remplacer.
+
 ## [0.3.2] – 2026-12-12
 
 ### Ajouté

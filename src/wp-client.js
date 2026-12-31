@@ -203,12 +203,58 @@ class WpClient {
         orderby: 'modified', order: 'desc', _fields: 'id,title,status,modified,link'
       }
     });
+    const notes = await this.countOpenNotes((data || []).map(p => p.id));
     return (data || []).map((p) => ({
       id: p.id,
+      openNotes: notes.get(p.id) || 0,
       title: decodeEntities((p.title && (p.title.raw ?? p.title.rendered)) || ''),
       status: p.status,
       modified: p.modified
     }));
+  }
+
+  /** Toutes les pages d'une liste de notes (commentaires de type « note », WordPress 6.9 et suivants). */
+  async listNotes(query) {
+    const all = [];
+    for (let page = 1; page <= 20; page++) {
+      const { data, headers } = await this.request('GET', 'wp/v2/comments', {
+        query: { type: 'note', context: 'edit', per_page: 100, page, orderby: 'date_gmt', order: 'asc', ...query }
+      });
+      all.push(...(data || []));
+      if (page >= parseInt(headers.get('x-wp-totalpages') || '1', 10) || !data || !data.length) break;
+    }
+    return all;
+  }
+
+  /** Nombre de notes ouvertes par article. Sans notes sur le site (ou refusées), la liste reste utilisable. */
+  async countOpenNotes(postIds) {
+    const counts = new Map();
+    if (!postIds.length) return counts;
+    try {
+      for (const n of await this.listNotes({ post: postIds.join(','), status: 'hold', parent: 0, _fields: 'id,post' })) {
+        counts.set(n.post, (counts.get(n.post) || 0) + 1);
+      }
+    } catch (e) { console.error('Notes de relecture :', e.message); }
+    return counts;
+  }
+
+  /**
+   * Notes de relecture d'un article, avec leurs réponses, dans l'ordre d'écriture.
+   * Une réponse vide signale seulement que la note a été marquée résolue ou rouverte.
+   */
+  async getNotes(postId) {
+    const rows = await this.listNotes({ post: Number(postId), status: 'all', _fields: 'id,parent,author_name,date,content,status,meta' });
+    const view = (n) => ({
+      id: n.id, author: decodeEntities(n.author_name || ''), date: n.date,
+      html: (n.content && n.content.rendered) || ''
+    });
+    const threads = new Map();
+    for (const n of rows) if (!n.parent) threads.set(n.id, { ...view(n), resolved: n.status === 'approved', replies: [] });
+    for (const n of rows) {
+      const t = n.parent && threads.get(n.parent);
+      if (t) t.replies.push({ ...view(n), event: (n.meta && n.meta._wp_note_status) || null });
+    }
+    return Array.from(threads.values());
   }
 
   /** Un de mes brouillons, avec son contenu brut (blocs Gutenberg) pour le rouvrir dans l'éditeur. */
@@ -263,6 +309,8 @@ class WpClient {
     return {
       id: data.id,
       status: data.status,
+      title: (data.title && data.title.raw) ?? null,
+      content: (data.content && data.content.raw) ?? null, // tel que WordPress l'a gardé
       link: data.link,
       editUrl: this.site + '/wp-admin/post.php?post=' + data.id + '&action=edit',
       previewUrl: this.site + '/?p=' + data.id + '&preview=true'

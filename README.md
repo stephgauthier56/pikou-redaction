@@ -29,6 +29,10 @@ et le publie depuis WordPress. L'application ne peut pas publier.
 - **Mes brouillons** : liste des brouillons et articles en attente de l'autrice, pour en rouvrir un. Les blocs que
   l'application ne sait pas reproduire à l'identique (colonnes, tableau, paragraphe centré…) sont gardés tels quels
   et affichés comme « modifiables seulement dans WordPress ».
+- **Notes de relecture** : les notes de l'éditeur WordPress (6.9 et suivants) sont lues à l'ouverture de l'article, au
+  démarrage, après chaque envoi et avec « Actualiser ». Elles sont affichées, pas modifiables : on y répond dans WordPress.
+  Le lien entre une note et son passage (`metadata.noteId`, et `<mark class="wp-note">` pour quelques mots depuis la 7.2)
+  est conservé à l'envoi. Si le texte a changé sur le site entre-temps, l'application demande avant de le remplacer.
 - **Aperçu** et **compteur** de mots / temps de lecture.
 - **Hors connexion** : l'éditeur s'ouvre sans réseau (avec « Se souvenir de moi »), les images attendent dans
   le dossier de l'application (`images-en-attente`), et l'envoi demandé part au retour du réseau.
@@ -115,7 +119,8 @@ pour tester un compte sans droit d'envoi d'images). Aucun appel n'est fait au vr
 
 Tests de bout en bout (pilotent l'app et vérifient l'article reçu) : `node test/e2e.js chemin/photo.jpg` et
 `node test/e2e-redaction.js photo.jpg image.png photo.heic` (nouveautés 0.3.0, hors connexion compris),
-`node test/e2e-blocs.js photo.jpg` (encadré et image à côté du texte).
+`node test/e2e-blocs.js photo.jpg` (encadré et image à côté du texte),
+`node test/e2e-notes.js` (notes de relecture).
 Nécessitent Playwright ; sous Linux sans écran, préfixer par `xvfb-run`.
 
 Validation du balisage par le moteur de blocs de WordPress (dépendances à part, dans un dossier séparé) :
@@ -177,7 +182,7 @@ et/ou `PIKOU_UPDATE_GITLAB_API` remplacent les dépôts réels par un faux serve
 ```
 src/main.js             fenêtre, menus en français, échanges avec l'interface, mot de passe chiffré
 src/preload.js          les seules fonctions accessibles à l'interface
-src/wp-client.js        dialogue avec l'API REST (connexion, catégories, médias, brouillons)
+src/wp-client.js        dialogue avec l'API REST (connexion, catégories, médias, brouillons, notes de relecture)
 src/updater.js          mises à jour depuis les Releases GitHub (+ GitLab en 0.3.1 seulement) : vérification, téléchargement, installation
 src/pending-images.js   images gardées hors connexion en attendant l'envoi
 src/renderer/           interface (HTML/CSS/JS sans framework)

@@ -59,6 +59,39 @@
     return m[1].toLowerCase() === 'italic' || m[1].toLowerCase() === 'oblique';
   }
 
+  function hasClass(el, name) {
+    return (' ' + ((el.getAttribute && el.getAttribute('class')) || '').replace(/\s+/g, ' ') + ' ').includes(' ' + name + ' ');
+  }
+
+  /* ---------- Notes de relecture ----------
+   * WordPress relie une note à son bloc par l'attribut metadata.noteId (un nombre dans la 6.9,
+   * une liste depuis la 7.2) ; une note posée sur quelques mots les entoure en plus de
+   * <mark class="wp-note" data-id="…">. Dans l'éditeur, metadata.noteId est gardé, tel quel,
+   * dans l'attribut data-note-id de l'élément. */
+
+  function noteValue(v) {
+    const ok = (n) => Number.isInteger(n) && n > 0;
+    return ok(v) || (Array.isArray(v) && v.length > 0 && v.every(ok)) ? v : undefined;
+  }
+  /** { noteId } de l'élément, ou {} : à étaler dans le bloc. */
+  function noteOf(el) {
+    const s = el && el.getAttribute && el.getAttribute('data-note-id');
+    let v;
+    if (s) { try { v = noteValue(JSON.parse(s)); } catch { v = undefined; } }
+    return v === undefined ? {} : { noteId: v };
+  }
+  function noteOfAttrs(attrs) {
+    const v = noteValue(attrs && attrs.metadata && attrs.metadata.noteId);
+    return v === undefined ? {} : { noteId: v };
+  }
+  function noteAttr(v) { return v === undefined ? '' : ' data-note-id="' + escapeAttr(JSON.stringify(v)) + '"'; }
+  /** Attributs JSON du bloc, avec le lien vers ses notes ; chaîne vide s'il n'y en a aucun. */
+  function blockAttrs(attrs, noteId) {
+    const a = noteId === undefined ? attrs : { ...attrs, metadata: { noteId } };
+    return Object.keys(a).length ? ' ' + JSON.stringify(a) : '';
+  }
+  function noteList(v) { return v === undefined ? [] : [].concat(v); }
+
   /* ---------- Texte enrichi (gras, italique, liens) ---------- */
 
   function inlineHtml(nodes) {
@@ -74,6 +107,10 @@
     if (DROP_TAGS.has(tag) || tag === 'IMG' || tag === 'FIGURE') return '';
     if (tag === 'BR') return '<br>';
     const inner = inlineHtml(Array.from(n.childNodes));
+    if (tag === 'MARK') { // note de relecture posée sur quelques mots (WordPress 7.2)
+      const id = n.getAttribute('data-id') || '';
+      return hasClass(n, 'wp-note') && /^[1-9]\d*$/.test(id) && inner.trim() ? '<mark class="wp-note" data-id="' + id + '">' + inner + '</mark>' : inner;
+    }
     if (tag === 'A') {
       const href = safeHref(n.getAttribute('href'));
       return href && inner.trim() ? '<a href="' + escapeAttr(href) + '">' + inner + '</a>' : inner;
@@ -123,6 +160,7 @@
       type: 'image',
       id: Number.isFinite(id) ? id : null,
       ...(pending ? { pending } : {}),
+      ...noteOf(el),
       url: img.getAttribute('src') || '',
       alt: img.getAttribute('alt') || '',
       caption: cap ? tidy(inlineHtml(Array.from(cap.childNodes))) : ''
@@ -137,15 +175,21 @@
     const allowImages = !opts || opts.allowImages !== false;
     const blocks = [];
     let pending = []; // noeuds en ligne qui attendent d'être regroupés en paragraphe
+    let pendingNote; // notes du paragraphe en attente
 
     function flushParagraph() {
       if (!pending.length) return;
       // Deux <br> à la suite = nouveau paragraphe
       const html = tidy(inlineHtml(pending));
+      const note = pendingNote;
       pending = [];
+      pendingNote = undefined;
+      let first = true;
       for (const part of html.split(/(?:<br>\s*){2,}/)) {
         const p = tidy(part);
-        if (!isEmptyHtml(p)) blocks.push({ type: 'paragraph', html: p });
+        if (isEmptyHtml(p)) continue;
+        blocks.push({ type: 'paragraph', html: p, ...(first && note !== undefined ? { noteId: note } : {}) });
+        first = false;
       }
     }
 
@@ -160,7 +204,7 @@
         if (tag === 'SECTION' && /(?:^|\s)pk-box(?:\s|$)/.test(cls)) {
           flushParagraph();
           const inner = textBlocksFrom(n);
-          if (inner.length) blocks.push({ type: 'cover', blocks: inner });
+          if (inner.length) blocks.push({ type: 'cover', blocks: inner, ...noteOf(n) });
           continue;
         }
         if (/(?:^|\s)pk-cols(?:\s|$)/.test(cls)) {
@@ -170,8 +214,8 @@
           const textEl = n.querySelector('.pk-col-text');
           const inner = textEl ? textBlocksFrom(textEl) : [];
           if (allowImages && im && im.url) {
-            const image = { id: im.id, url: im.url, alt: im.alt, caption: im.caption, ...(im.pending ? { pending: im.pending } : {}) };
-            blocks.push({ type: 'columns', image, imageRight: /(?:^|\s)pk-image-right(?:\s|$)/.test(cls), blocks: inner });
+            const image = { id: im.id, url: im.url, alt: im.alt, caption: im.caption, ...(im.pending ? { pending: im.pending } : {}), ...(im.noteId === undefined ? {} : { noteId: im.noteId }) };
+            blocks.push({ type: 'columns', image, imageRight: /(?:^|\s)pk-image-right(?:\s|$)/.test(cls), blocks: inner, ...noteOf(n) });
           } else {
             blocks.push(...inner); // sans image : il ne reste que le texte
           }
@@ -187,14 +231,14 @@
           flushParagraph();
           const cap = n.querySelector('figcaption');
           const url = n.getAttribute('data-url');
-          if (url) blocks.push({ type: 'embed', url, caption: cap ? tidy(inlineHtml(Array.from(cap.childNodes))) : '' });
+          if (url) blocks.push({ type: 'embed', url, caption: cap ? tidy(inlineHtml(Array.from(cap.childNodes))) : '', ...noteOf(n) });
           continue;
         }
         if (tag === 'FIGURE' && /(?:^|\s)pk-gallery(?:\s|$)/.test(cls)) {
           flushParagraph();
           const images = Array.from(n.querySelectorAll('figure')).map(imageFrom).filter(im => im && im.url)
-            .map(im => ({ id: im.id, url: im.url, alt: im.alt, ...(im.pending ? { pending: im.pending } : {}) }));
-          if (allowImages && images.length) blocks.push({ type: 'gallery', images });
+            .map(im => ({ id: im.id, url: im.url, alt: im.alt, ...(im.pending ? { pending: im.pending } : {}), ...(im.noteId === undefined ? {} : { noteId: im.noteId }) }));
+          if (allowImages && images.length) blocks.push({ type: 'gallery', images, ...noteOf(n) });
           continue;
         }
 
@@ -218,22 +262,24 @@
           let level = parseInt(tag[1], 10);
           if (level === 1) level = 2; // le H1 est réservé au titre de l'article
           const html = tidy(inlineHtml(Array.from(n.childNodes)));
-          if (!isEmptyHtml(html)) blocks.push({ type: 'heading', level, html });
+          if (!isEmptyHtml(html)) blocks.push({ type: 'heading', level, html, ...noteOf(n) });
           if (allowImages) for (const img of Array.from(n.querySelectorAll('img'))) { const im = imageFrom(img); if (im && im.url) blocks.push(im); }
         } else if (tag === 'UL' || tag === 'OL') {
-          const items = [];
-          collectItems(n, items);
-          if (items.length) blocks.push({ type: 'list', ordered: tag === 'OL', items });
+          const items = [], notes = [];
+          collectItems(n, items, notes);
+          if (items.length) blocks.push({ type: 'list', ordered: tag === 'OL', items, ...noteOf(n), ...innerNotes(notes) });
         } else if (tag === 'HR') {
-          blocks.push({ type: 'separator' });
+          blocks.push({ type: 'separator', ...noteOf(n) });
         } else if (tag === 'BLOCKQUOTE') {
           const q = quoteFrom(n, allowImages);
           if (q) blocks.push(q);
           if (allowImages) for (const img of Array.from(n.querySelectorAll('img'))) { const im = imageFrom(img); if (im && im.url) blocks.push(im); }
         } else if (tag === 'P' && !hasBlockChild(n)) {
           pending = Array.from(n.childNodes);
+          pendingNote = noteOf(n).noteId;
           if (allowImages && n.querySelector('img')) { pending = []; walk(n); }
           flushParagraph();
+          pendingNote = undefined;
         } else {
           walk(n); // DIV, BLOCKQUOTE, TABLE... : on lit l'intérieur
           flushParagraph();
@@ -241,16 +287,16 @@
       }
     }
 
-    function collectItems(list, items) {
+    function collectItems(list, items, notes) {
       for (const li of Array.from(list.children)) {
         const t = li.tagName.toUpperCase();
         if (t === 'LI') {
           const own = Array.from(li.childNodes).filter(c => !(c.nodeType === ELEMENT && /^(UL|OL)$/i.test(c.tagName)));
           const html = tidy(inlineHtml(own));
-          if (!isEmptyHtml(html)) items.push(html);
-          for (const sub of Array.from(li.children)) if (/^(UL|OL)$/i.test(sub.tagName)) collectItems(sub, items);
+          if (!isEmptyHtml(html)) { items.push(html); notes.push(noteOf(li).noteId); }
+          for (const sub of Array.from(li.children)) if (/^(UL|OL)$/i.test(sub.tagName)) collectItems(sub, items, notes);
         } else if (t === 'UL' || t === 'OL') {
-          collectItems(li, items);
+          collectItems(li, items, notes);
         }
       }
     }
@@ -269,15 +315,20 @@
       cite = cite || tidy(inlineHtml(Array.from(c.childNodes)));
       c.remove();
     }
-    const paragraphs = [];
+    const paragraphs = [], notes = [];
     for (const b of parseBlocks(clone, { allowImages: false })) {
-      if (b.type === 'paragraph' || b.type === 'heading') paragraphs.push(b.html);
+      if (b.type === 'paragraph' || b.type === 'heading') { notes[paragraphs.length] = b.noteId; paragraphs.push(b.html); }
       else if (b.type === 'list') paragraphs.push(...b.items);
       else if (b.type === 'quote') paragraphs.push(...b.paragraphs);
     }
     void allowImages;
     if (!paragraphs.length) return null;
-    return { type: 'quote', paragraphs, cite };
+    return { type: 'quote', paragraphs, cite, ...noteOf(el), ...innerNotes(notes) };
+  }
+
+  /* Notes des éléments d'une liste ou des paragraphes d'une citation (même ordre), s'il y en a. */
+  function innerNotes(notes) {
+    return notes.some(v => v !== undefined) ? { innerNotes: Array.from(notes) } : {};
   }
 
   /* Texte d'un encadré ou d'une colonne : paragraphes, titres et listes seulement. */
@@ -304,9 +355,10 @@
 
   function imageToGutenberg(b) {
     const ordered = b.id ? { id: b.id, sizeSlug: 'large', linkDestination: 'none' } : { sizeSlug: 'large', linkDestination: 'none' };
+    const noted = blockAttrs(ordered, b.noteId);
     const cls = b.id ? ' class="wp-image-' + b.id + '"' : '';
     const cap = b.caption ? '<figcaption class="wp-element-caption">' + b.caption + '</figcaption>' : '';
-    return '<!-- wp:image ' + JSON.stringify(ordered) + ' -->\n<figure class="wp-block-image size-large"><img src="' + escapeAttr(b.url) + '" alt="' + escapeAttr(b.alt) + '"' + cls + '/>' + cap + '</figure>\n<!-- /wp:image -->';
+    return '<!-- wp:image' + noted + ' -->\n<figure class="wp-block-image size-large"><img src="' + escapeAttr(b.url) + '" alt="' + escapeAttr(b.alt) + '"' + cls + '/>' + cap + '</figure>\n<!-- /wp:image -->';
   }
 
   /* Couleur des encadrés du site (palette du thème) : fond orange, liens en blanc. */
@@ -318,46 +370,47 @@
   };
 
   function blockToGutenberg(b) {
+    const inNote = (i) => blockAttrs({}, b.innerNotes && b.innerNotes[i]);
     switch (b.type) {
       case 'paragraph':
-        return '<!-- wp:paragraph -->\n<p>' + b.html + '</p>\n<!-- /wp:paragraph -->';
+        return '<!-- wp:paragraph' + blockAttrs({}, b.noteId) + ' -->\n<p>' + b.html + '</p>\n<!-- /wp:paragraph -->';
       case 'heading': {
-        const attrs = b.level === 2 ? '' : ' ' + JSON.stringify({ level: b.level });
+        const attrs = blockAttrs(b.level === 2 ? {} : { level: b.level }, b.noteId);
         return '<!-- wp:heading' + attrs + ' -->\n<h' + b.level + ' class="wp-block-heading">' + b.html + '</h' + b.level + '>\n<!-- /wp:heading -->';
       }
       case 'list': {
         const tag = b.ordered ? 'ol' : 'ul';
-        const attrs = b.ordered ? ' ' + JSON.stringify({ ordered: true }) : '';
-        const items = b.items.map(i => '<!-- wp:list-item -->\n<li>' + i + '</li>\n<!-- /wp:list-item -->').join('\n\n');
+        const attrs = blockAttrs(b.ordered ? { ordered: true } : {}, b.noteId);
+        const items = b.items.map((it, i) => '<!-- wp:list-item' + inNote(i) + ' -->\n<li>' + it + '</li>\n<!-- /wp:list-item -->').join('\n\n');
         return '<!-- wp:list' + attrs + ' -->\n<' + tag + ' class="wp-block-list">' + items + '</' + tag + '>\n<!-- /wp:list -->';
       }
       case 'image':
         return imageToGutenberg(b);
       case 'quote': {
-        const inner = b.paragraphs.map(p => '<!-- wp:paragraph -->\n<p>' + p + '</p>\n<!-- /wp:paragraph -->').join('\n\n');
+        const inner = b.paragraphs.map((p, i) => '<!-- wp:paragraph' + inNote(i) + ' -->\n<p>' + p + '</p>\n<!-- /wp:paragraph -->').join('\n\n');
         const cite = b.cite ? '<cite>' + b.cite + '</cite>' : '';
-        return '<!-- wp:quote -->\n<blockquote class="wp-block-quote">' + inner + cite + '</blockquote>\n<!-- /wp:quote -->';
+        return '<!-- wp:quote' + blockAttrs({}, b.noteId) + ' -->\n<blockquote class="wp-block-quote">' + inner + cite + '</blockquote>\n<!-- /wp:quote -->';
       }
       case 'separator':
-        return '<!-- wp:separator -->\n<hr class="wp-block-separator has-alpha-channel-opacity"/>\n<!-- /wp:separator -->';
+        return '<!-- wp:separator' + blockAttrs({}, b.noteId) + ' -->\n<hr class="wp-block-separator has-alpha-channel-opacity"/>\n<!-- /wp:separator -->';
       case 'embed': {
         const attrs = { url: b.url, type: 'video', providerNameSlug: 'youtube', responsive: true, className: 'wp-embed-aspect-16-9 wp-has-aspect-ratio' };
         const cap = b.caption ? '<figcaption class="wp-element-caption">' + b.caption + '</figcaption>' : '';
-        return '<!-- wp:embed ' + JSON.stringify(attrs) + ' -->\n<figure class="wp-block-embed is-type-video is-provider-youtube wp-block-embed-youtube wp-embed-aspect-16-9 wp-has-aspect-ratio"><div class="wp-block-embed__wrapper">\n' + escapeText(b.url) + '\n</div>' + cap + '</figure>\n<!-- /wp:embed -->';
+        return '<!-- wp:embed' + blockAttrs(attrs, b.noteId) + ' -->\n<figure class="wp-block-embed is-type-video is-provider-youtube wp-block-embed-youtube wp-embed-aspect-16-9 wp-has-aspect-ratio"><div class="wp-block-embed__wrapper">\n' + escapeText(b.url) + '\n</div>' + cap + '</figure>\n<!-- /wp:embed -->';
       }
       case 'gallery': {
         const inner = b.images.map(im => imageToGutenberg({ ...im, caption: '' })).join('\n\n');
-        return '<!-- wp:gallery {"linkTo":"none"} -->\n<figure class="wp-block-gallery has-nested-images columns-default is-cropped">' + inner + '</figure>\n<!-- /wp:gallery -->';
+        return '<!-- wp:gallery' + blockAttrs({ linkTo: 'none' }, b.noteId) + ' -->\n<figure class="wp-block-gallery has-nested-images columns-default is-cropped">' + inner + '</figure>\n<!-- /wp:gallery -->';
       }
       case 'cover': {
         const inner = b.blocks.map(blockToGutenberg).filter(Boolean).join('\n\n');
-        return '<!-- wp:cover ' + JSON.stringify(COVER_ATTRS) + ' -->\n<div class="wp-block-cover has-link-color"><span aria-hidden="true" class="wp-block-cover__background has-' + COVER_ATTRS.overlayColor + '-background-color has-background-dim-100 has-background-dim"></span><div class="wp-block-cover__inner-container">' + inner + '</div></div>\n<!-- /wp:cover -->';
+        return '<!-- wp:cover' + blockAttrs(COVER_ATTRS, b.noteId) + ' -->\n<div class="wp-block-cover has-link-color"><span aria-hidden="true" class="wp-block-cover__background has-' + COVER_ATTRS.overlayColor + '-background-color has-background-dim-100 has-background-dim"></span><div class="wp-block-cover__inner-container">' + inner + '</div></div>\n<!-- /wp:cover -->';
       }
       case 'columns': {
         const col = (inner) => '<!-- wp:column -->\n<div class="wp-block-column">' + inner + '</div>\n<!-- /wp:column -->';
         const img = col(imageToGutenberg(b.image));
         const text = col(b.blocks.map(blockToGutenberg).filter(Boolean).join('\n\n'));
-        return '<!-- wp:columns -->\n<div class="wp-block-columns">' + (b.imageRight ? text + '\n\n' + img : img + '\n\n' + text) + '</div>\n<!-- /wp:columns -->';
+        return '<!-- wp:columns' + blockAttrs({}, b.noteId) + ' -->\n<div class="wp-block-columns">' + (b.imageRight ? text + '\n\n' + img : img + '\n\n' + text) + '</div>\n<!-- /wp:columns -->';
       }
       case 'raw':
         return b.raw;
@@ -370,15 +423,17 @@
 
   function toEditorHtml(blocks) {
     return blocks.map(b => {
-      if (b.type === 'paragraph') return '<p>' + b.html + '</p>';
-      if (b.type === 'heading') return '<h' + b.level + '>' + b.html + '</h' + b.level + '>';
+      const note = noteAttr(b.noteId);
+      const inNote = (i) => noteAttr(b.innerNotes && b.innerNotes[i]);
+      if (b.type === 'paragraph') return '<p' + note + '>' + b.html + '</p>';
+      if (b.type === 'heading') return '<h' + b.level + note + '>' + b.html + '</h' + b.level + '>';
       if (b.type === 'list') {
         const t = b.ordered ? 'ol' : 'ul';
-        return '<' + t + '>' + b.items.map(i => '<li>' + i + '</li>').join('') + '</' + t + '>';
+        return '<' + t + note + '>' + b.items.map((it, i) => '<li' + inNote(i) + '>' + it + '</li>').join('') + '</' + t + '>';
       }
-      if (b.type === 'quote') return '<blockquote>' + b.paragraphs.map(p => '<p>' + p + '</p>').join('') + (b.cite ? '<cite>' + b.cite + '</cite>' : '') + '</blockquote>';
-      if (b.type === 'separator') return '<hr>';
-      if (b.type === 'cover') return '<section class="pk-box">' + toEditorHtml(b.blocks) + '</section>';
+      if (b.type === 'quote') return '<blockquote' + note + '>' + b.paragraphs.map((p, i) => '<p' + inNote(i) + '>' + p + '</p>').join('') + (b.cite ? '<cite>' + b.cite + '</cite>' : '') + '</blockquote>';
+      if (b.type === 'separator') return '<hr' + note + '>';
+      if (b.type === 'cover') return '<section class="pk-box"' + note + '>' + toEditorHtml(b.blocks) + '</section>';
       if (b.type === 'columns') return toEditorHtml(b.blocks); // collage : le texte seulement
       return '';
     }).join('');
@@ -467,6 +522,16 @@
   }
 
   function blockFromParsed(name, attrs, inner, parseHtml) {
+    const b = readBlock(name, attrs, inner, parseHtml);
+    return b && !b.empty ? { ...b, ...noteOfAttrs(attrs) } : b;
+  }
+
+  /* Notes portées par les blocs imbriqués (éléments de liste, paragraphes de citation, images de galerie). */
+  function childNotes(inner) {
+    return splitTopLevel(inner).filter(p => p.freeform === undefined).map(p => noteOfAttrs(p.attrs).noteId);
+  }
+
+  function readBlock(name, attrs, inner, parseHtml) {
     const root = parseHtml(inner);
     const parsed = parseBlocks(root);
     switch (name) {
@@ -478,11 +543,11 @@
         return h ? { ...h, level: Number(attrs.level) || 2 } : null;
       }
       case 'core/list':
-        return parsed.length === 1 && parsed[0].type === 'list' ? parsed[0] : null;
+        return parsed.length === 1 && parsed[0].type === 'list' ? { ...parsed[0], ...innerNotes(childNotes(inner)) } : null;
       case 'core/image':
         return parsed.length === 1 && parsed[0].type === 'image' ? parsed[0] : null;
       case 'core/quote':
-        return parsed.length === 1 && parsed[0].type === 'quote' ? parsed[0] : null;
+        return parsed.length === 1 && parsed[0].type === 'quote' ? { ...parsed[0], ...innerNotes(childNotes(inner)) } : null;
       case 'core/separator':
         return { type: 'separator' };
       case 'core/embed': {
@@ -503,11 +568,12 @@
         const im = blockFromParsed('core/image', parts[imgIdx][0].attrs || {}, parts[imgIdx][0].inner, parseHtml);
         const text = innerBlocksFrom(cols[1 - imgIdx].inner, parseHtml);
         if (!im || im.type !== 'image' || !text) return null;
-        return { type: 'columns', image: { id: im.id, url: im.url, alt: im.alt, caption: im.caption }, imageRight: imgIdx === 1, blocks: text };
+        return { type: 'columns', image: { id: im.id, url: im.url, alt: im.alt, caption: im.caption, ...(im.noteId === undefined ? {} : { noteId: im.noteId }) }, imageRight: imgIdx === 1, blocks: text };
       }
       case 'core/gallery': {
+        const notes = childNotes(inner);
         const images = Array.from(root.querySelectorAll('figure.wp-block-image')).map(imageFrom).filter(Boolean)
-          .map(im => ({ id: im.id, url: im.url, alt: im.alt }));
+          .map((im, i) => ({ id: im.id, url: im.url, alt: im.alt, ...(notes[i] === undefined ? {} : { noteId: notes[i] }) }));
         return images.length ? { type: 'gallery', images } : null;
       }
       default:
@@ -551,5 +617,134 @@
     return blocks;
   }
 
-  return { parseBlocks, toGutenberg, toEditorHtml, fromGutenberg, splitTopLevel, normalizeMarkup, youtubeId, safeHref, escapeText, escapeAttr };
+  /* ---------- Notes de relecture : comparer et recoller ---------- */
+
+  /** Les <mark> de note d'un HTML : [{ id, start, end, inner }] (positions balises comprises). */
+  function noteMarks(html) {
+    const re = /<mark\b([^>]*)>|<\/mark>/gi;
+    const stack = [], out = [];
+    let m;
+    while ((m = re.exec(html))) {
+      if (m[1] === undefined) {
+        const open = stack.pop();
+        if (open && open.id) out.push({ id: open.id, start: open.start, end: re.lastIndex, inner: html.slice(open.innerStart, m.index), innerEnd: m.index, innerStart: open.innerStart });
+      } else {
+        const cls = /\bclass="([^"]*)"/i.exec(m[1]), id = /\bdata-id="(\d+)"/i.exec(m[1]);
+        const isNote = cls && cls[1].split(/\s+/).includes('wp-note');
+        stack.push({ id: isNote && id ? Number(id[1]) : 0, start: m.index, innerStart: re.lastIndex });
+      }
+    }
+    return out;
+  }
+
+  /** Le même balisage sans aucun lien vers des notes : sert à savoir si le texte, lui, a changé. */
+  function stripNotes(markup) {
+    let s = String(markup || '');
+    const cuts = noteMarks(s).flatMap(k => [[k.start, k.innerStart], [k.innerEnd, k.end]]).sort((a, b) => b[0] - a[0]);
+    for (const [a, b] of cuts) s = s.slice(0, a) + s.slice(b);
+    return s.replace(BLOCK_RE, (all, c, ns, name, json, sc) => {
+      if (!json || !json.includes('noteId')) return all;
+      let a;
+      try { a = JSON.parse(json); } catch { return all; }
+      if (!a.metadata || a.metadata.noteId === undefined) return all;
+      delete a.metadata.noteId;
+      if (!Object.keys(a.metadata).length) delete a.metadata;
+      return '<!-- wp:' + (ns || '') + name + ' ' + (Object.keys(a).length ? JSON.stringify(a) + ' ' : '') + (sc ? '/' : '') + '-->';
+    });
+  }
+
+  function sameText(a, b) { return normalizeMarkup(stripNotes(a)) === normalizeMarkup(stripNotes(b)); }
+
+  /** Numéros des notes reliées à un balisage (blocs imbriqués compris). */
+  function noteIdsIn(markup) {
+    const ids = new Set();
+    String(markup || '').replace(BLOCK_RE, (all, c, ns, name, json) => {
+      if (json && json.includes('noteId')) { try { noteList(noteOfAttrs(JSON.parse(json)).noteId).forEach(i => ids.add(i)); } catch { /* illisible */ } }
+      return all;
+    });
+    return Array.from(ids);
+  }
+
+  /**
+   * Reporte dans les blocs de l'éditeur les notes posées entre-temps sur le site.
+   * Un bloc au texte identique reprend la version du site ; un bloc retouché dans l'application
+   * garde son texte et reçoit les notes du bloc du site qui était à la même place.
+   */
+  function mergeNotes(mine, theirs) {
+    const sig = (b) => normalizeMarkup(stripNotes(blockToGutenberg(b)));
+    const a = mine.map(sig), t = theirs.map(sig);
+    const mineFor = new Array(t.length).fill(-1);
+    const used = new Set();
+    const take = (i, from) => {
+      for (let j = from; j < a.length; j++) if (!used.has(j) && a[j] === t[i]) { used.add(j); mineFor[i] = j; return true; }
+      return false;
+    };
+    let last = 0;
+    for (let i = 0; i < t.length; i++) if (take(i, last)) last = mineFor[i] + 1;
+    for (let i = 0; i < t.length; i++) if (mineFor[i] < 0) take(i, 0); // bloc déplacé
+    const out = mine.slice();
+    for (let i = 0; i < t.length; i++) if (mineFor[i] >= 0) out[mineFor[i]] = theirs[i];
+    for (let i = 0; i < t.length; i++) {
+      if (mineFor[i] >= 0) continue;
+      // bloc retouché dans l'application : celui, du même type, dont les mots se ressemblent le plus
+      let j = -1, best = 0.3;
+      for (let k = 0; k < mine.length; k++) {
+        if (used.has(k) || mine[k].type !== theirs[i].type) continue;
+        const score = likeness(a[k], t[i]);
+        if (score > best) { best = score; j = k; }
+      }
+      if (j < 0) continue;
+      used.add(j);
+      mineFor[i] = j;
+      out[j] = withNotesOf(mine[j], theirs[i]);
+    }
+    const changed = out.some((b, i) => b !== mine[i] && normalizeMarkup(blockToGutenberg(b)) !== normalizeMarkup(blockToGutenberg(mine[i])));
+    return { blocks: out, changed };
+  }
+
+  /* Part de mots communs entre deux balisages (0 à 1). */
+  function likeness(x, y) {
+    const words = (m) => new Set(m.replace(/<!--[\s\S]*?-->/g, ' ').match(/[\p{L}\p{N}]+/gu) || []);
+    const a = words(x), b = words(y);
+    let common = 0;
+    for (const w of a) if (b.has(w)) common++;
+    return common / (Math.max(a.size, b.size) || 1);
+  }
+
+  function unionNotes(a, b) {
+    const ids = Array.from(new Set([...noteList(a), ...noteList(b)]));
+    if (!ids.length) return {};
+    return { noteId: ids.length === noteList(a).length ? a : ids };
+  }
+
+  function withNotesOf(b, site) {
+    const out = { ...b, ...unionNotes(b.noteId, site.noteId) };
+    if (typeof b.html === 'string') out.html = remark(b.html, site.html);
+    if (b.type === 'cover' || b.type === 'columns') out.blocks = mergeNotes(b.blocks, site.blocks).blocks;
+    if (b.type === 'columns') out.image = { ...b.image, ...unionNotes(b.image.noteId, site.image.noteId) };
+    const key = b.type === 'list' ? 'items' : b.type === 'quote' ? 'paragraphs' : null;
+    if (key) {
+      const asBlocks = (x) => x[key].map((html, i) => ({ type: 'paragraph', html, ...(x.innerNotes && x.innerNotes[i] !== undefined ? { noteId: x.innerNotes[i] } : {}) }));
+      const merged = mergeNotes(asBlocks(b), asBlocks(site)).blocks;
+      out[key] = merged.map(x => x.html);
+      delete out.innerNotes;
+      Object.assign(out, innerNotes(merged.map(x => x.noteId)));
+    }
+    return out;
+  }
+
+  /* Remet le repère d'une note sur les mêmes mots, s'ils existent encore une seule fois. */
+  function remark(html, siteHtml) {
+    const have = new Set(noteMarks(html).map(k => k.id));
+    for (const k of noteMarks(siteHtml || '')) {
+      if (have.has(k.id)) continue;
+      const words = stripNotes(k.inner);
+      const at = html.indexOf(words);
+      if (!words || at < 0 || html.indexOf(words, at + 1) >= 0 || html.lastIndexOf('<', at) > html.lastIndexOf('>', at)) continue;
+      html = html.slice(0, at) + '<mark class="wp-note" data-id="' + k.id + '">' + words + '</mark>' + html.slice(at + words.length);
+    }
+    return html;
+  }
+
+  return { stripNotes, sameText, noteIdsIn, mergeNotes, noteList, parseBlocks, toGutenberg, toEditorHtml, fromGutenberg, splitTopLevel, normalizeMarkup, youtubeId, safeHref, escapeText, escapeAttr };
 });

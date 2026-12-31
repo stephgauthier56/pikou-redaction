@@ -26,6 +26,7 @@ function createMockWp({ users, siteName } = {}) {
     posts: new Map(),
     offline: false,
     media: [],
+    notes: [], // notes de relecture : { id, post, parent, status, content, author_name, date, meta }
     nextId: 500
   };
 
@@ -95,6 +96,19 @@ function createMockWp({ users, siteName } = {}) {
       if (!m) return send(404, { code: 'rest_post_invalid_id', message: 'ID invalide' });
       return send(200, { id: m.id, source_url: base + '/wp-content/uploads/' + m.filename,
         media_details: { sizes: { large: { source_url: base + '/wp-content/uploads/large-' + m.filename } } } });
+    }
+    if (route === '/wp/v2/comments' && req.method === 'GET') {
+      // comme WordPress : les notes d'un article ne sont lisibles que par qui peut le modifier
+      const q = url.searchParams;
+      if (q.get('type') !== 'note') return send(200, []);
+      const ids = (q.get('post') || '').split(',').filter(Boolean).map(Number);
+      if (!ids.length || ids.some(i => !store.posts.get(i) || store.posts.get(i).author !== user.id)) return send(403, { code: 'rest_forbidden_context', message: 'Pas le droit' });
+      const list = store.notes.filter(n => ids.includes(n.post)
+        && (q.get('status') === 'all' || n.status === q.get('status'))
+        && (!q.has('parent') || n.parent === Number(q.get('parent'))));
+      const per = Number(q.get('per_page') || 10), page = Number(q.get('page') || 1);
+      return send(200, list.slice((page - 1) * per, page * per).map(n => ({ meta: { _wp_note_status: null }, ...n, type: 'note', content: { raw: n.content, rendered: n.content ? '<p>' + n.content + '</p>\n' : '' } })),
+        { 'X-WP-Total': String(list.length), 'X-WP-TotalPages': String(Math.ceil(list.length / per)) });
     }
     const view = (p) => ({
       ...p,
