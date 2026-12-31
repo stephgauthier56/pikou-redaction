@@ -32,7 +32,9 @@
     offline: false,       // pas de connexion au site
     sendQueued: false,    // envoi demandé hors connexion : fait dès le retour du réseau
     sending: false,
-    sentAt: null          // heure du dernier envoi (cette session)
+    sentAt: null,         // heure du dernier envoi (cette session)
+    notes: [],            // notes de relecture de l'article (WordPress)
+    base: null            // { title, content } de l'article sur le site, tel qu'on l'a lu ou envoyé en dernier
   };
 
   /* ================= Utilitaires ================= */
@@ -138,6 +140,7 @@
     setOffline(!!info.offline);
     if (info.offline) toast('Pas de connexion à Internet : vous pouvez écrire, l’article sera envoyé plus tard.', 6000);
     else if (state.sendQueued) send({ auto: true });
+    else refreshNotes();
     if (!els.title.value) els.title.focus();
   }
 
@@ -164,6 +167,8 @@
     state.postId = null;
     state.editUrl = null;
     state.siteStatus = null;
+    state.base = null;
+    setNotes([]);
     state.forReview = false;
     state.sendQueued = false;
     state.sentAt = null;
@@ -176,7 +181,7 @@
     els.title.focus();
   }
 
-  /* ================= Mes brouillons ================= */
+  /* ================= Brouillons ================= */
 
   const draftsDialog = $('drafts-dialog');
 
@@ -197,7 +202,9 @@
       return;
     }
     if (!r.value.length) { list.textContent = 'Aucun article non publié sur le site.'; return; }
-    for (const d of r.value) {
+    const mine = r.value.filter(d => d.mine), others = r.value.filter(d => !d.mine);
+    for (const d of [...mine, ...others]) {
+      if (others.length && (d === mine[0] || d === others[0])) list.append(el('h3', { text: d.mine ? 'Mes articles' : 'Articles de l’équipe' }));
       const row = document.createElement('div');
       row.className = 'draft-row' + (d.id === state.postId ? ' current' : '');
       const info = document.createElement('div');
@@ -210,7 +217,9 @@
       const tag = document.createElement('span');
       tag.className = 'tag' + (d.status === 'pending' ? ' pending' : '');
       tag.textContent = d.status === 'pending' ? 'En attente de relecture' : 'Brouillon';
-      meta.append(tag, 'modifié le ' + formatDate(d.modified));
+      meta.append(tag);
+      if (d.openNotes) meta.append(el('span', { className: 'tag notes', text: d.openNotes + (d.openNotes > 1 ? ' notes de relecture' : ' note de relecture') }));
+      meta.append((d.mine ? '' : (d.author || 'Auteur inconnu') + ' · ') + 'modifié le ' + formatDate(d.modified));
       info.append(t, meta);
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -236,11 +245,13 @@
     for (const b of blocks) {
       if (['paragraph', 'heading', 'list', 'quote', 'separator', 'cover'].includes(b.type)) { textHtml += G.toEditorHtml([b]); continue; }
       flush();
+      const count = els.content.children.length;
       if (b.type === 'image') els.content.append(buildFigure(b));
       else if (b.type === 'embed') els.content.append(buildEmbed(b.url, b.caption));
       else if (b.type === 'gallery') els.content.append(buildGallery(b.images));
       else if (b.type === 'columns') els.content.append(buildColumns(b));
       else if (b.type === 'raw') els.content.append(buildRaw(b.raw, b.name));
+      if (els.content.children.length > count) setNoteId(els.content.lastElementChild, b.noteId);
     }
     flush();
   }
@@ -262,6 +273,8 @@
     btn.textContent = 'Ouvrir';
     if (!r.ok) return toast(r.error, 6000);
     const d = r.value;
+    state.base = { title: d.title, content: d.content };
+    setNotes([]);
     const blocks = G.fromGutenberg(d.content, parseHtml);
     els.title.value = d.title;
     renderBlocks(blocks);
@@ -281,6 +294,7 @@
     saveLocalNow();
     cleanupPending();
     draftsDialog.close();
+    loadNotes();
     const raw = blocks.filter(b => b.type === 'raw').length;
     toast(raw
       ? 'Article ouvert. ' + raw + (raw > 1 ? ' éléments ajoutés' : ' élément ajouté') + ' dans WordPress ne se modifie' + (raw > 1 ? 'nt' : '') + " que là-bas : ils sont gardés tels quels."
@@ -471,7 +485,7 @@
     return out;
   }
 
-  $('quote-btn').addEventListener('click', () => {
+  $('quote-btn').addEventListener('click', keepingNotes(() => {
     els.content.focus();
     if (inFigure()) return;
     if (currentBox() || inColumns()) return toast('La citation n’est pas possible dans un encadré ni à côté d’une image.');
@@ -507,7 +521,7 @@
     }
     refreshToolbar();
     markChanged();
-  });
+  }));
 
   // Entrée sur une ligne vide dans une citation : on en sort (comme dans WordPress)
   els.content.addEventListener('keydown', (e) => {
@@ -531,7 +545,7 @@
 
   /* ---------- Encadré coloré (bloc « Bannière » de WordPress) ---------- */
 
-  $('box-btn').addEventListener('click', () => {
+  $('box-btn').addEventListener('click', keepingNotes(() => {
     els.content.focus();
     if (inFigure()) return;
     if (inColumns()) return toast('L’encadré n’est pas possible à côté d’une image.');
@@ -564,7 +578,7 @@
     }
     refreshToolbar();
     markChanged();
-  });
+  }));
 
   // Entrée sur une ligne vide à la fin d'un encadré : on en sort
   els.content.addEventListener('keydown', (e) => {
@@ -600,17 +614,17 @@
   });
 
   document.querySelectorAll('.toolbar [data-cmd]').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', keepingNotes(() => {
       els.content.focus();
       if (inFigure() && btn.dataset.cmd.startsWith('insert')) return;
       document.execCommand(btn.dataset.cmd, false, null);
       fixNesting();
       refreshToolbar();
       markChanged();
-    });
+    }));
   });
 
-  els.blockType.addEventListener('change', () => {
+  els.blockType.addEventListener('change', keepingNotes(() => {
     els.content.focus();
     if (!inFigure()) {
       // Si on est dans une liste, on la défait d'abord pour faire un vrai titre
@@ -622,7 +636,7 @@
       markChanged();
     }
     refreshToolbar();
-  });
+  }));
 
   /* ---------- Liens ---------- */
 
@@ -721,9 +735,14 @@
       if (!text) return;
       clean = text.split(/\r?\n\s*\r?\n/).map(p => '<p>' + G.escapeText(p).replace(/\r?\n/g, '<br>') + '</p>').join('');
     }
+    // Texte déplacé dans l'article : ses notes le suivent. Celles d'un autre article sont retirées.
+    const frag = parseHtml(clean);
+    const moved = cleanPastedNotes(frag);
+    clean = el('div', {}, frag).innerHTML;
     // Un seul paragraphe : on l'insère dans la ligne en cours, sans créer de bloc
-    const single = /^<p>((?:(?!<\/?p>).)*)<\/p>$/s.exec(clean);
+    const single = /^<p(?: data-note-id="[^"]*")?>((?:(?!<\/?p>).)*)<\/p>$/s.exec(clean);
     document.execCommand('insertHTML', false, single ? single[1] : clean);
+    attachNotes(moved);
     markChanged();
   });
 
@@ -835,8 +854,9 @@
     });
   }
 
-  function buildFigure({ id, pending, url, caption, alt }) {
+  function buildFigure({ id, pending, url, caption, alt, noteId }) {
     const fig = el('figure', { contentEditable: 'false' });
+    setNoteId(fig, noteId);
     if (pending) fig.dataset.pending = pending; else fig.dataset.wpId = String(id);
     const img = el('img', { src: url, alt: alt || '' });
     const cap = el('figcaption', { contentEditable: 'true' });
@@ -889,8 +909,9 @@
 
   /* ---------- Galerie ---------- */
 
-  function galleryItem({ id, pending, url, alt }) {
+  function galleryItem({ id, pending, url, alt, noteId }) {
     const f = el('figure', {});
+    setNoteId(f, noteId);
     if (pending) f.dataset.pending = pending; else f.dataset.wpId = String(id);
     f.append(el('img', { src: url, alt: alt || '' }), el('button', { type: 'button', className: 'remove-item', text: '✕', title: 'Retirer cette photo' }));
     if (pending) f.append(pendingBadge());
@@ -1050,6 +1071,8 @@
   function buildRaw(raw, name) {
     const d = el('div', { className: 'pk-raw', contentEditable: 'false' });
     d.dataset.raw = raw;
+    const notes = G.noteIdsIn(raw);
+    if (notes.length) d.dataset.rawNotes = notes.join(' ');
     const kind = BLOCK_NAMES[name] || (name ? name.replace(/^core\//, '') : 'élément');
     // aperçu en texte seulement (jamais interprété comme HTML)
     const text = parseHtml(raw.replace(/<!--[\s\S]*?-->/g, ' ')).textContent.replace(/\s+/g, ' ').trim();
@@ -1219,6 +1242,427 @@
     }
   });
 
+  /* ---------- Notes de relecture ----------
+   * Posées dans l'éditeur de WordPress, lues ici. L'élément annoté porte data-note-id (voir gutenberg.js) ;
+   * data-note-open marque ce qui doit être surligné : les notes encore ouvertes. */
+
+  const NOTE_HOLDERS = 'p, h2, h3, h4, h5, h6, li, ul, ol, blockquote, hr, section.pk-box, figure, .pk-cols';
+
+  function noteIdsOf(node) {
+    if (node.dataset.rawNotes) return node.dataset.rawNotes.split(' ').map(Number);
+    try { return G.noteList(JSON.parse(node.dataset.noteId)).map(Number); } catch { return []; }
+  }
+  function setNoteId(node, value) {
+    if (value === undefined || (Array.isArray(value) && !value.length)) delete node.dataset.noteId;
+    else node.dataset.noteId = JSON.stringify(value);
+  }
+  function addNoteId(node, id) {
+    const ids = noteIdsOf(node);
+    if (!ids.includes(id)) setNoteId(node, [...ids, id]);
+  }
+  function removeNoteId(node, id) { setNoteId(node, noteIdsOf(node).filter(i => i !== id)); }
+
+  const markOf = (id) => els.content.querySelector('mark.wp-note[data-id="' + Number(id) + '"]');
+  const holdersOf = (id) => Array.from(els.content.querySelectorAll('[data-note-id], [data-raw-notes]')).filter(n => noteIdsOf(n).includes(id));
+  const passageOf = (id) => markOf(id) || holdersOf(id)[0] || null;
+
+  /**
+   * L'éditeur recopie les attributs quand on coupe un paragraphe en deux et les perd quand on en fusionne deux :
+   * chaque note reste sur un seul bloc, celui qui contient ses mots s'ils sont repérés.
+   */
+  function reconcileNotes() {
+    // Chromium range parfois une liste dans son ancien paragraphe : la note va sur l'élément de liste
+    els.content.querySelectorAll('p[data-note-id]').forEach(p => {
+      const inner = p.querySelector('li, p, h2, h3, h4, h5, h6');
+      if (!inner) return;
+      noteIdsOf(p).forEach(id => addNoteId(inner, id));
+      setNoteId(p, undefined);
+    });
+    const ids = new Set();
+    els.content.querySelectorAll('[data-note-id]').forEach(n => noteIdsOf(n).forEach(i => ids.add(i)));
+    els.content.querySelectorAll('mark.wp-note').forEach(m => { if (Number(m.dataset.id) > 0) ids.add(Number(m.dataset.id)); });
+    for (const id of ids) {
+      const holders = holdersOf(id).filter(n => n.dataset.noteId);
+      const mark = markOf(id);
+      if (mark) {
+        const good = holders.filter(n => n.querySelector('mark.wp-note[data-id="' + id + '"]'));
+        if (!good.length) { const b = mark.closest(NOTE_HOLDERS); if (b && els.content.contains(b)) addNoteId(b, id); }
+        holders.filter(n => !good.includes(n)).forEach(n => removeNoteId(n, id));
+      } else if (holders.length > 1) {
+        const keep = holders.find(n => n.textContent.trim() || n.querySelector('img')) || holders[0];
+        holders.filter(n => n !== keep).forEach(n => removeNoteId(n, id));
+      }
+    }
+    paintNotes();
+  }
+
+  /** Rattache au paragraphe du curseur des notes qui n'ont plus de passage. */
+  function attachNotes(ids) {
+    const lost = (ids || []).filter(id => !passageOf(id));
+    const b = lost.length ? currentBlock() : null;
+    if (b) lost.forEach(id => addNoteId(b, id));
+    reconcileNotes();
+  }
+
+  /** Changer un paragraphe en titre, liste, citation… crée un nouvel élément : ses notes doivent suivre. */
+  function keepingNotes(action) {
+    return function (e) {
+      const before = state.notes.map(n => n.id).filter(id => passageOf(id));
+      action.call(this, e);
+      if (before.length) { attachNotes(before); saveLocalSoon(); }
+    };
+  }
+
+  /** Ne garde dans `root` que les liens vers ces notes ; renvoie celles qui y étaient. */
+  function cleanPastedNotes(root, known = new Set(state.notes.map(n => n.id))) {
+    const moved = [];
+    root.querySelectorAll('[data-note-id]').forEach(n => {
+      const ids = noteIdsOf(n).filter(i => known.has(i));
+      moved.push(...ids);
+      setNoteId(n, ids);
+    });
+    root.querySelectorAll('mark.wp-note').forEach(m => { if (!known.has(Number(m.dataset.id))) m.replaceWith(...m.childNodes); });
+    return moved;
+  }
+
+  function paintNotes() {
+    const open = new Set(state.notes.filter(n => !n.resolved).map(n => n.id));
+    const set = (n, on) => { if (on) n.dataset.noteOpen = ''; else delete n.dataset.noteOpen; };
+    els.content.querySelectorAll('mark.wp-note').forEach(m => set(m, open.has(Number(m.dataset.id))));
+    els.content.querySelectorAll('[data-note-id], [data-raw-notes], [data-note-open]:not(mark)').forEach(n => {
+      set(n, noteIdsOf(n).some(id => open.has(id) && !n.querySelector('mark.wp-note[data-id="' + id + '"]')));
+    });
+  }
+
+  function setNotes(notes) {
+    state.notes = notes;
+    paintNotes();
+    renderNotes();
+  }
+
+  /** Texte d'une note, sans mise en forme : jamais inséré comme HTML dans l'application. */
+  function noteText(html) {
+    const root = parseHtml(html || '');
+    root.querySelectorAll('br').forEach(b => b.replaceWith('\n'));
+    root.querySelectorAll('p, li, div').forEach(p => p.append('\n'));
+    return root.textContent.replace(/\n{2,}/g, '\n').trim();
+  }
+
+  function passageText(node) {
+    const clone = node.cloneNode(true);
+    clone.querySelectorAll('button, input, .raw-label, .pending-badge, .play').forEach(n => n.remove());
+    const t = clone.textContent.replace(/\s+/g, ' ').trim();
+    if (t) return '« ' + (t.length > 90 ? t.slice(0, 90).trimEnd() + '…' : t) + ' »';
+    return node.querySelector('img') ? 'Sur une image' : 'Sur un élément de l’article';
+  }
+
+  function noteCard(note) {
+    const node = passageOf(note.id);
+    const card = el('div', { className: 'note', dataset: { note: String(note.id) } },
+      el('button', { type: 'button', className: 'note-passage' + (node ? '' : ' lost'), text: node ? passageText(node) : 'Passage supprimé ou modifié' }),
+      el('span', { className: 'note-meta', text: note.author + ' · ' + formatDate(note.date) }),
+      el('span', { className: 'note-text', text: noteText(note.html) }));
+    for (const a of note.replies) {
+      const text = noteText(a.html);
+      const event = a.event === 'resolved' ? 'a marqué la note comme résolue' : a.event === 'reopen' ? 'a rouvert la note' : '';
+      if (!text && !event) continue;
+      card.append(el('span', { className: 'note-reply' },
+        el('span', { className: 'note-meta', text: a.author + (event ? ' ' + event : '') + ' · ' + formatDate(a.date) }),
+        ...(text ? [el('span', { className: 'note-text', text })] : [])));
+    }
+    const action = (name, text) => el('button', { type: 'button', text, dataset: { action: name } });
+    card.append(el('span', { className: 'note-actions' },
+      ...(note.resolved ? [action('reopen', 'Rouvrir')] : [action('reply', 'Répondre'), action('resolve', 'Marquer comme résolue')])));
+    return card;
+  }
+
+  function renderNotes() {
+    const open = state.notes.filter(n => !n.resolved), done = state.notes.filter(n => n.resolved);
+    // dans l'ordre de l'article ; les notes sans passage à la fin
+    const rank = new Map(open.map(n => [n, passageOf(n.id)]));
+    open.sort((a, b) => {
+      const x = rank.get(a), y = rank.get(b);
+      if (!x || !y) return x ? -1 : y ? 1 : 0;
+      return x === y ? 0 : (x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    });
+    $('notes-card').hidden = !state.notes.length;
+    $('notes-count').textContent = open.length ? String(open.length) : '';
+    $('notes-count').hidden = !open.length;
+    $('notes-list').replaceChildren(...(open.length ? open.map(noteCard) : [el('p', { className: 'hint', text: 'Toutes les notes sont résolues.' })]));
+    const box = $('notes-resolved');
+    box.hidden = !done.length;
+    box.querySelector('summary').textContent = done.length + (done.length > 1 ? ' notes résolues' : ' note résolue');
+    box.querySelector('.notes-list').replaceChildren(...done.map(noteCard));
+  }
+
+  let flashTimer;
+  function unflash() { document.querySelectorAll('[data-note-flash]').forEach(n => delete n.dataset.noteFlash); }
+  function flash(node) {
+    unflash();
+    clearTimeout(flashTimer);
+    if (!node) return;
+    node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    node.dataset.noteFlash = '';
+    flashTimer = setTimeout(unflash, 2500);
+  }
+
+  $('notes-card').addEventListener('click', (e) => {
+    const card = e.target.closest('.note');
+    if (!card) return;
+    const b = e.target.closest('[data-action]');
+    if (b) return noteAction({ name: b.dataset.action, id: Number(card.dataset.note) });
+    const node = passageOf(Number(card.dataset.note));
+    if (node) flash(node); else toast('Le passage de cette note n’est plus dans l’article.');
+  });
+  els.content.addEventListener('click', (e) => {
+    const node = e.target.closest('[data-note-open]');
+    if (!node || e.target.closest('button, input')) return;
+    const ids = node.tagName === 'MARK' ? [Number(node.dataset.id)] : noteIdsOf(node);
+    const card = ids.map(id => $('notes-list').querySelector('[data-note="' + id + '"]')).find(Boolean);
+    if (card) flash(card);
+  });
+  $('notes-refresh').addEventListener('click', async () => {
+    const b = $('notes-refresh');
+    b.disabled = true;
+    const ok = await refreshNotes(true);
+    b.disabled = false;
+    if (ok) toast('Notes à jour.');
+  });
+
+  /** Relit les notes. En cas d'échec, celles déjà connues restent affichées. */
+  async function loadNotes(loud) {
+    const id = state.postId;
+    if (!id) return false;
+    const r = await call(api.getNotes, id);
+    if (state.postId !== id) return false; // un autre article a été ouvert entre-temps
+    if (!r.ok) { if (loud) toast('Les notes n’ont pas pu être chargées : ' + r.error, 6000); return false; }
+    setNotes(r.value);
+    saveLocalNow();
+    return true;
+  }
+
+  const sameArticle = (d) => !state.base || (d.title === state.base.title && G.sameText(d.content, state.base.content));
+
+  /** Reporte dans l'éditeur les notes posées sur le site depuis la dernière lecture. */
+  function adoptNotes(d) {
+    const clone = articleClone();
+    let { blocks, changed } = G.mergeNotes(G.parseBlocks(clone), G.fromGutenberg(d.content, parseHtml));
+    // notes créées ici dont le lien n'est pas encore sur le site (coupure réseau, par exemple)
+    const linked = new Set(G.noteIdsIn(d.content));
+    const own = state.notes.map(n => n.id).filter(id => !linked.has(id) && passageOf(id));
+    if (own.length) {
+      cleanPastedNotes(clone, new Set(own));
+      const again = G.addNotes(blocks, G.parseBlocks(clone));
+      blocks = again.blocks;
+    }
+    if (changed) {
+      const at = caretOffset();
+      renderBlocks(blocks);
+      renderFeatured();
+      restoreCaret(at);
+      paintNotes();
+    }
+    state.base = { title: d.title, content: d.content };
+  }
+
+  /* ---------- Ajouter une note, répondre, résoudre ---------- */
+
+  let noteTarget = null; // { holder, range } visés par le dernier clic droit dans l'article
+
+  document.addEventListener('contextmenu', (e) => {
+    noteTarget = null;
+    const card = e.target.closest('.note');
+    if (card) { noteTarget = { note: Number(card.dataset.note) }; return; }
+    if (!els.content.contains(e.target) || e.target === els.content || e.target.closest('input')) return;
+    if (e.target.closest('.pk-raw')) return; // élément gardé tel quel : il se commente dans WordPress
+    const holder = holderOf(e.target);
+    if (!holder) return;
+    const mark = e.target.closest('mark.wp-note');
+    const open = new Set(state.notes.filter(n => !n.resolved).map(n => n.id));
+    noteTarget = { holder, range: selectedWords(holder), note: (mark ? [Number(mark.dataset.id)] : noteIdsOf(holder)).find(id => open.has(id)) };
+  });
+
+  function holderOf(node) {
+    const gallery = node.closest('.pk-gallery');
+    if (gallery) return gallery;
+    const h = node.closest('figure, p, h2, h3, h4, h5, h6, li');
+    return h && els.content.contains(h) && !h.classList.contains('uploading') ? h : null;
+  }
+
+  /** Mots sélectionnés, s'ils tiennent dans un seul bloc de texte. */
+  function selectedWords(holder) {
+    const sel = selectionInContent();
+    if (!sel || sel.isCollapsed || holder.tagName === 'FIGURE') return null;
+    const r = sel.getRangeAt(0);
+    return holder.contains(r.startContainer) && holder.contains(r.endContainer) && r.toString().trim() ? r.cloneRange() : null;
+  }
+
+  // Entrées du menu du clic droit, demandées par la fenêtre principale
+  window.__pikouNoteMenu = () => {
+    const t = noteTarget;
+    if (!t || document.querySelector('dialog[open]')) return [];
+    const items = [];
+    const note = t.note && state.notes.find(n => n.id === t.note);
+    if (note && note.resolved) items.push({ label: 'Rouvrir la note', action: 'reopen' });
+    else if (note) items.push({ label: 'Répondre à la note…', action: 'reply' }, { label: 'Marquer la note comme résolue', action: 'resolve' });
+    if (!t.holder) return items;
+    if (!state.postId) return [{ label: 'Commenter : envoyez d’abord l’article en brouillon', action: '', enabled: false }];
+    if (t.range) items.push({ label: 'Commenter la sélection…', action: 'add-words' });
+    const what = t.holder.tagName === 'FIGURE' ? 'cet élément' : t.holder.tagName === 'LI' ? 'cette ligne' : /^H/.test(t.holder.tagName) ? 'ce titre' : 'tout le paragraphe';
+    items.push({ label: 'Commenter ' + what + '…', action: 'add-block' });
+    return items;
+  };
+  window.__pikouNoteAction = (name) => { if (noteTarget) noteAction({ name, id: noteTarget.note, ...noteTarget }); };
+
+  async function noteAction({ name, id, holder, range }) {
+    if (state.offline) return toast('Pas de connexion : les notes demandent une connexion au site.');
+    if (name === 'resolve' || name === 'reopen') {
+      const r = await call(api.setNoteResolved, { postId: state.postId, id, resolved: name === 'resolve' });
+      if (!r.ok) return toast('La note n’a pas pu être modifiée : ' + r.error, 6000);
+      await loadNotes(true);
+      return toast(name === 'resolve' ? 'Note marquée comme résolue.' : 'Note rouverte.');
+    }
+    const words = name === 'add-words' ? range : null;
+    const node = name === 'reply' ? passageOf(id) : holder;
+    askNote({
+      title: name === 'reply' ? 'Répondre à la note' : 'Ajouter une note',
+      ok: name === 'reply' ? 'Répondre' : 'Ajouter',
+      passage: words ? '« ' + words.toString().trim() + ' »' : node ? passageText(node) : '',
+      send: async (text) => {
+        const postId = state.postId;
+        const r = await call(api.addNote, { postId, parent: name === 'reply' ? id : 0, text });
+        if (!r.ok) return r.error;
+        if (name === 'reply') { await loadNotes(true); toast('Réponse ajoutée.'); return ''; }
+        addNoteId(holder, r.value.id);
+        if (words) wrapWords(words, r.value.id);
+        await loadNotes(true);
+        const linked = await linkNote(postId, r.value.id);
+        if (!linked) markChanged();
+        saveLocalNow();
+        toast(linked ? 'Note ajoutée.' : 'Note ajoutée. Son passage sera indiqué sur le site au prochain envoi de l’article.', linked ? 3500 : 7000);
+        return '';
+      }
+    });
+  }
+
+  function wrapWords(range, id) {
+    const mark = document.createElement('mark');
+    mark.className = 'wp-note';
+    mark.dataset.id = String(id);
+    mark.append(range.extractContents());
+    range.insertNode(mark);
+    window.getSelection().collapse(mark, mark.childNodes.length);
+  }
+
+  /**
+   * Relie la note à son passage dans l'article du site, sans envoyer les autres modifications en cours.
+   * Renvoie false si le passage n'y existe pas encore : le lien partira avec l'article.
+   */
+  async function linkNote(postId, id) {
+    const r = await call(api.getDraft, postId);
+    if (!r.ok || state.postId !== postId) return false;
+    const clone = articleClone();
+    cleanPastedNotes(clone, new Set([id]));
+    const { blocks } = G.addNotes(G.fromGutenberg(r.value.content, parseHtml), G.parseBlocks(clone));
+    const content = G.toGutenberg(blocks);
+    if (!G.noteIdsIn(content).includes(id)) return false;
+    const same = sameArticle(r.value);
+    const s = await call(api.saveContent, { id: postId, content });
+    if (!s.ok) return false;
+    // si quelqu'un a changé le texte sur le site, on garde l'ancienne référence : l'envoi préviendra
+    if (same && state.base && s.value.content !== null) state.base = { title: r.value.title, content: s.value.content };
+    return true;
+  }
+
+  let noteSend = null;
+  const noteDialog = $('note-dialog');
+  function askNote({ title, ok, passage, send }) {
+    $('note-title').textContent = title;
+    $('note-passage').textContent = passage;
+    $('note-ok').textContent = ok;
+    $('note-input').value = '';
+    showError($('note-error'), '');
+    noteSend = send;
+    noteDialog.showModal();
+    $('note-input').focus();
+  }
+  $('note-cancel').addEventListener('click', () => noteDialog.close());
+  noteDialog.addEventListener('cancel', (e) => { if ($('note-ok').disabled) e.preventDefault(); }); // envoi en cours
+  $('note-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('note-form').requestSubmit(); }
+  });
+  $('note-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = $('note-input').value.trim();
+    if (!text) return showError($('note-error'), 'Écrivez votre note.');
+    if ($('note-ok').disabled) return;
+    $('note-ok').disabled = $('note-cancel').disabled = true;
+    let error;
+    try { error = await noteSend(text); } catch (err) { error = err.message || String(err); }
+    $('note-ok').disabled = $('note-cancel').disabled = false;
+    if (error) return showError($('note-error'), error);
+    noteDialog.close();
+  });
+
+  /** Nouvelles notes et leurs passages (au démarrage, au retour du réseau, bouton « Actualiser »). */
+  async function refreshNotes(loud) {
+    const id = state.postId;
+    if (!id || state.offline) { if (loud) toast('Pas de connexion au site.'); return false; }
+    const r = await call(api.getDraft, id);
+    if (state.postId !== id || state.sending) return false;
+    if (!r.ok) { if (loud) toast(r.error, 6000); return false; }
+    if (!state.uploads) {
+      if (sameArticle(r.value)) adoptNotes(r.value);
+      else toast('Le texte de cet article a été modifié sur le site. Pour voir ces modifications : Brouillons, puis Recharger.', 9000);
+    }
+    return loadNotes(loud);
+  }
+
+  /**
+   * Avant de remplacer l'article du site : reprend les notes ajoutées entre-temps et prévient
+   * si quelqu'un (la personne qui relit, par exemple) a changé le texte. Renvoie false pour ne pas envoyer.
+   */
+  async function syncBeforeSend(auto) {
+    const r = await call(api.getDraft, state.postId);
+    if (!r.ok) {
+      if (r.code === 'network') throw new Offline();
+      return true; // l'envoi donnera lui-même la raison
+    }
+    if (!sameArticle(r.value)) {
+      const why = 'Le texte de cet article a été modifié sur le site depuis que vous l’avez ouvert, peut-être par la personne qui relit.';
+      if (auto || !(await confirmBox(why + ' Envoyer quand même ? (Votre version remplacera ces modifications.)', 'Remplacer'))) {
+        state.sendQueued = false;
+        showError(els.saveError, why + ' Rien n’a été envoyé. Pour repartir de la version du site : Brouillons, puis Recharger.');
+        return false;
+      }
+    }
+    adoptNotes(r.value);
+    return true;
+  }
+
+  /* Position du curseur en nombre de caractères : retrouvée après avoir redessiné l'article. */
+  function caretOffset() {
+    const sel = document.activeElement && els.content.contains(document.activeElement) ? selectionInContent() : null;
+    if (!sel) return null;
+    const r = document.createRange();
+    r.selectNodeContents(els.content);
+    r.setEnd(sel.anchorNode, sel.anchorOffset);
+    return r.toString().length;
+  }
+  function restoreCaret(at) {
+    if (at === null) return;
+    const w = document.createTreeWalker(els.content, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = w.nextNode())) {
+      if (at <= n.length) {
+        els.content.focus({ preventScroll: true });
+        window.getSelection().collapse(n, at);
+        return;
+      }
+      at -= n.length;
+    }
+  }
+
   /* ---------- Sauvegarde locale ---------- */
 
   let localTimer;
@@ -1226,6 +1670,9 @@
     state.dirty = true;
     updateStatus();
     updateCounter();
+    saveLocalSoon();
+  }
+  function saveLocalSoon() {
     clearTimeout(localTimer);
     localTimer = setTimeout(saveLocalNow, 600);
   }
@@ -1242,6 +1689,8 @@
         editUrl: state.editUrl,
         siteStatus: state.siteStatus,
         forReview: state.forReview,
+        notes: state.notes,
+        base: state.base,
         sendQueued: state.sendQueued,
         dirty: state.dirty,
         at: Date.now()
@@ -1269,6 +1718,8 @@
     state.forReview = !!(d && d.forReview);
     state.sendQueued = !!(d && d.sendQueued);
     state.dirty = !!(d && d.dirty);
+    state.base = (d && d.base) || null;
+    setNotes((d && d.notes) || []);
     if (d && (d.title || d.html)) toast('Votre dernier article a été retrouvé.');
     updateStatus();
     updateCounter();
@@ -1277,6 +1728,7 @@
 
   els.title.addEventListener('input', markChanged);
   els.content.addEventListener('input', fixNesting);
+  els.content.addEventListener('input', reconcileNotes);
   els.content.addEventListener('input', markChanged);
   els.ready.addEventListener('change', () => { state.forReview = els.ready.checked; markChanged(); });
 
@@ -1317,6 +1769,7 @@
     body.removeAttribute('id');
     body.querySelectorAll('button, input, .pending-badge, .progress, figure.uploading').forEach(n => n.remove());
     body.querySelectorAll('[contenteditable]').forEach(n => n.removeAttribute('contenteditable'));
+    body.querySelectorAll('[data-note-open]').forEach(n => n.removeAttribute('data-note-open'));
     body.querySelectorAll('figcaption').forEach(n => { if (!n.textContent.trim()) n.remove(); });
     body.querySelectorAll('.pk-raw .raw-label').forEach(n => { n.textContent = 'Élément ajouté dans WordPress :'; });
     if (!body.textContent.trim() && !body.querySelector('img')) art.append(el('p', { className: 'empty', text: 'L’article est vide.' }));
@@ -1356,6 +1809,7 @@
       if (r.value.categories) { state.categories = r.value.categories; renderCategories(); }
       toast('Connexion au site rétablie.');
       if (state.sendQueued) send({ auto: true });
+      else refreshNotes();
     } finally {
       reconnecting = false;
     }
@@ -1389,11 +1843,12 @@
     els.openWp.hidden = !state.editUrl;
   }
 
-  function buildGutenberg() {
+  function articleClone() {
     const clone = els.content.cloneNode(true);
     clone.querySelectorAll('.remove-img, .feature-img, .alt-input, .pending-badge, .block-btn, .gallery-actions, .cols-actions, .cols-missing, figure.uploading').forEach(n => n.remove());
-    return G.toGutenberg(G.parseBlocks(clone));
+    return clone;
   }
+  function buildGutenberg() { return G.toGutenberg(G.parseBlocks(articleClone())); }
 
   class Offline extends Error {}
 
@@ -1443,6 +1898,7 @@
     els.saveBtn.textContent = 'Envoi…';
     try {
       await uploadPendingImages();
+      if (state.postId && !(await syncBeforeSend(auto))) return;
       const r = await call(api.saveDraft, {
         id: state.postId,
         title: els.title.value.trim(),
@@ -1459,6 +1915,7 @@
       state.postId = r.value.id;
       state.editUrl = r.value.editUrl;
       state.siteStatus = r.value.status;
+      state.base = r.value.content === null ? null : { title: r.value.title, content: r.value.content };
       state.sentAt = timeNow();
       state.dirty = false;
       state.sendQueued = false;
@@ -1466,6 +1923,7 @@
       toast(r.value.status === 'pending'
         ? 'C’est envoyé ! L’article attend la relecture de l’équipe du site.'
         : 'C’est envoyé ! L’article attend en brouillon sur le site.');
+      loadNotes();
     } catch (e) {
       if (e instanceof Offline) {
         state.sendQueued = true;
@@ -1505,5 +1963,5 @@
   })();
 
   // Pour les tests automatiques
-  window.__pikouTest = { buildGutenberg, state, send };
+  window.__pikouTest = { buildGutenberg, state, send, refreshNotes };
 })();

@@ -100,7 +100,7 @@ class WpClient {
     if (status === 401 || code === 'incorrect_password' || code === 'invalid_username' || code === 'invalid_email') {
       return new WpError("Identifiant ou mot de passe d'application incorrect.", { status, code });
     }
-    if (code === 'rest_cannot_create' || code === 'rest_cannot_edit') {
+    if (code === 'rest_cannot_create' || code === 'rest_cannot_edit' || code === 'rest_cannot_create_note') {
       return new WpError("Votre compte n'a pas le droit de créer ou modifier cet article.", { status, code });
     }
     if (status === 413) return new WpError("L'image est trop lourde pour le site.", { status, code });
@@ -194,24 +194,124 @@ class WpClient {
     return { id: data.id, url: (large && large.source_url) || data.source_url, fullUrl: data.source_url };
   }
 
-  /** Mes articles pas encore publiés (brouillons et articles en attente de relecture). */
-  async listMyDrafts() {
+  /**
+   * Tous les articles pas encore publiés que le compte peut ouvrir. WordPress décide : un compte Éditeur voit
+   * ceux de toute l'équipe ; un compte Auteur seulement les siens (il lui manque le droit edit_others_posts).
+   */
+  async listDrafts() {
     if (!this.user) throw new WpError('Vous n’êtes plus connectée. Reconnectez-vous.', { code: 'not_logged_in' });
-    const { data } = await this.request('GET', 'wp/v2/posts', {
-      query: {
-        author: this.user.id, status: 'draft,pending', context: 'edit', per_page: 50,
-        orderby: 'modified', order: 'desc', _fields: 'id,title,status,modified,link'
-      }
-    });
-    return (data || []).map((p) => ({
+    const posts = [];
+    for (let page = 1; page <= 10; page++) {
+      const { data, headers } = await this.request('GET', 'wp/v2/posts', {
+        query: {
+          status: 'draft,pending', context: 'edit', per_page: 100, page,
+          orderby: 'modified', order: 'desc', _fields: 'id,author,title,status,modified'
+        }
+      });
+      posts.push(...(data || []));
+      if (page >= parseInt(headers.get('x-wp-totalpages') || '1', 10)) break;
+    }
+    const others = Array.from(new Set(posts.map(p => p.author))).filter(id => id && id !== this.user.id);
+    const [notes, names] = await Promise.all([this.countOpenNotes(posts.map(p => p.id)), this.authorNames(others)]);
+    return posts.map((p) => ({
       id: p.id,
+      mine: p.author === this.user.id,
+      author: p.author === this.user.id ? this.user.name : names.get(p.author) || '',
+      openNotes: notes.get(p.id) || 0,
       title: decodeEntities((p.title && (p.title.raw ?? p.title.rendered)) || ''),
       status: p.status,
       modified: p.modified
     }));
   }
 
-  /** Un de mes brouillons, avec son contenu brut (blocs Gutenberg) pour le rouvrir dans l'éditeur. */
+  /** Noms des auteurs. WordPress peut taire ceux qui n'ont encore rien publié : ils restent sans nom. */
+  async authorNames(ids) {
+    const names = new Map();
+    if (!ids.length) return names;
+    try {
+      const { data } = await this.request('GET', 'wp/v2/users', { query: { include: ids.join(','), per_page: 100, _fields: 'id,name' } });
+      for (const u of data || []) names.set(u.id, decodeEntities(u.name || ''));
+    } catch (e) { console.error('Noms des auteurs :', e.message); }
+    return names;
+  }
+
+  /** Toutes les pages d'une liste de notes (commentaires de type « note », WordPress 6.9 et suivants). */
+  async listNotes(query) {
+    const all = [];
+    for (let page = 1; page <= 20; page++) {
+      const { data, headers } = await this.request('GET', 'wp/v2/comments', {
+        query: { type: 'note', context: 'edit', per_page: 100, page, orderby: 'date_gmt', order: 'asc', ...query }
+      });
+      all.push(...(data || []));
+      if (page >= parseInt(headers.get('x-wp-totalpages') || '1', 10) || !data || !data.length) break;
+    }
+    return all;
+  }
+
+  /** Nombre de notes ouvertes par article. Sans notes sur le site (ou refusées), la liste reste utilisable. */
+  async countOpenNotes(postIds) {
+    const counts = new Map();
+    if (!postIds.length) return counts;
+    try {
+      for (let i = 0; i < postIds.length; i += 100) {
+        for (const n of await this.listNotes({ post: postIds.slice(i, i + 100).join(','), status: 'hold', parent: 0, _fields: 'id,post' })) {
+          counts.set(n.post, (counts.get(n.post) || 0) + 1);
+        }
+      }
+    } catch (e) { console.error('Notes de relecture :', e.message); }
+    return counts;
+  }
+
+  /**
+   * Notes de relecture d'un article, avec leurs réponses, dans l'ordre d'écriture.
+   * Une réponse vide signale seulement que la note a été marquée résolue ou rouverte.
+   */
+  async getNotes(postId) {
+    const rows = await this.listNotes({ post: Number(postId), status: 'all', _fields: 'id,parent,author_name,date,content,status,meta' });
+    const view = (n) => ({
+      id: n.id, author: decodeEntities(n.author_name || ''), date: n.date,
+      html: (n.content && n.content.rendered) || ''
+    });
+    const threads = new Map();
+    for (const n of rows) if (!n.parent) threads.set(n.id, { ...view(n), resolved: n.status === 'approved', replies: [] });
+    for (const n of rows) {
+      const t = n.parent && threads.get(n.parent);
+      if (t) t.replies.push({ ...view(n), event: (n.meta && n.meta._wp_note_status) || null });
+    }
+    return Array.from(threads.values());
+  }
+
+  /** Ajoute une note (ou une réponse, avec `parent`) à un article. `text` est du texte simple. */
+  async addNote({ postId, parent, text }) {
+    const content = String(text || '').trim();
+    if (!content) throw new WpError('La note est vide.');
+    const { data } = await this.request('POST', 'wp/v2/comments', {
+      json: { post: Number(postId), type: 'note', status: 'hold', parent: Number(parent) || 0, content: escapeHtml(content) }
+    });
+    return { id: data.id };
+  }
+
+  /** Marque une note comme résolue, ou la rouvre, de la même façon que l'éditeur de WordPress. */
+  async setNoteResolved({ postId, id, resolved }) {
+    const status = resolved ? 'approved' : 'hold';
+    await this.request('POST', 'wp/v2/comments/' + Number(id), { json: { status } });
+    try { // trace visible dans le fil : qui l'a fait, et quand
+      await this.request('POST', 'wp/v2/comments', {
+        json: { post: Number(postId), type: 'note', status, parent: Number(id), content: '', meta: { _wp_note_status: resolved ? 'resolved' : 'reopen' } }
+      });
+    } catch (e) { console.error('Suivi de la note :', e.message); }
+    return true;
+  }
+
+  /** Remplace le contenu seul d'un article non publié (lien vers une note) : ni titre, ni statut, ni catégories. */
+  async saveContent({ id, content }) {
+    const { data: current } = await this.request('GET', 'wp/v2/posts/' + Number(id), { query: { context: 'edit', _fields: 'id,status' } });
+    if (!EDITABLE.includes(current.status)) throw new WpError("Cet article n'est plus un brouillon sur le site.", { code: 'not_draft' });
+    const { data } = await this.request('POST', 'wp/v2/posts/' + Number(id), { json: { content: String(content) } });
+    return { content: (data.content && data.content.raw) ?? null };
+  }
+
+  /** Un brouillon, avec son contenu brut (blocs Gutenberg) pour le rouvrir dans l'éditeur. */
   async getDraft(id) {
     const { data: p } = await this.request('GET', 'wp/v2/posts/' + Number(id), {
       query: { context: 'edit', _fields: 'id,title,content,status,categories,featured_media,link' }
@@ -263,6 +363,8 @@ class WpClient {
     return {
       id: data.id,
       status: data.status,
+      title: (data.title && data.title.raw) ?? null,
+      content: (data.content && data.content.raw) ?? null, // tel que WordPress l'a gardé
       link: data.link,
       editUrl: this.site + '/wp-admin/post.php?post=' + data.id + '&action=edit',
       previewUrl: this.site + '/?p=' + data.id + '&preview=true'
@@ -272,6 +374,8 @@ class WpClient {
 
 // Seuls statuts que l'application lit ou écrit : jamais « publish » ni « future ».
 const EDITABLE = ['draft', 'pending', 'auto-draft'];
+
+function escapeHtml(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 
 function decodeEntities(s) {
   return String(s)

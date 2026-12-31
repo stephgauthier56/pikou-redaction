@@ -196,3 +196,72 @@ test('bannière ou colonnes faites dans WordPress : gardées telles quelles', ()
   assert.deepStrictEqual(back.map(b => b.type), ['raw', 'raw']);
   assert.strictEqual(G.toGutenberg(back), siteCover + '\n\n' + threeCols);
 });
+
+/* ---------- Notes de relecture ---------- */
+
+const p = (html, noteId) => '<!-- wp:paragraph' + (noteId ? ' {"metadata":{"noteId":' + JSON.stringify(noteId) + '}}' : '') + ' -->\n<p>' + html + '</p>\n<!-- /wp:paragraph -->';
+const viaEditor = (markup) => G.toGutenberg(convert(G.toEditorHtml(G.fromGutenberg(markup, parseHtml))));
+const mark = (id, html) => '<mark class="wp-note" data-id="' + id + '">' + html + '</mark>';
+
+test('notes : un article annoté reste modifiable et garde ses liens (balisage relevé sur le site, WordPress 7.2)', () => {
+  const markup = [
+    p('Premier paragraphe de test, avec une note sur tout le bloc.', [1]),
+    '<!-- wp:heading {"level":3,"metadata":{"noteId":[3]}} -->\n<h3 class="wp-block-heading">Un titre avec une note résolue</h3>\n<!-- /wp:heading -->',
+    p('Le <strong>Pikoù Panez</strong> a une note sur ' + mark(2, 'quelques mots <em>précis</em>') + ' seulement.', [2]),
+    p('Paragraphe sans note.'),
+    p('Note au format de WordPress 6.9.', 12),
+    '<!-- wp:list -->\n<ul class="wp-block-list"><!-- wp:list-item -->\n<li>Un</li>\n<!-- /wp:list-item -->\n\n<!-- wp:list-item {"metadata":{"noteId":[4]}} -->\n<li>Deux</li>\n<!-- /wp:list-item --></ul>\n<!-- /wp:list -->',
+    '<!-- wp:quote {"metadata":{"noteId":[5]}} -->\n<blockquote class="wp-block-quote">' + p('Citation', [6]) + '</blockquote>\n<!-- /wp:quote -->'
+  ].join('\n\n');
+  assert.ok(G.fromGutenberg(markup, parseHtml).every(b => b.type !== 'raw'), 'aucun bloc figé');
+  assert.strictEqual(viaEditor(markup), markup);
+  assert.deepStrictEqual(G.noteIdsIn(markup), [1, 3, 2, 12, 4, 5, 6]);
+});
+
+test('notes : images, galerie, encadré et colonnes gardent leurs liens', () => {
+  const im = (id, n) => '<!-- wp:image {"id":' + id + ',"sizeSlug":"large","linkDestination":"none"' + (n ? ',"metadata":{"noteId":[' + n + ']}' : '') + '} -->\n<figure class="wp-block-image size-large"><img src="https://x.fr/' + id + '.jpg" alt="" class="wp-image-' + id + '"/></figure>\n<!-- /wp:image -->';
+  const cover = G.toGutenberg([{ type: 'cover', noteId: [7], blocks: [{ type: 'paragraph', html: 'Infos', noteId: [8] }] }]);
+  const cols = G.toGutenberg([{ type: 'columns', noteId: [9], image: { id: 5, url: 'https://x.fr/5.jpg', alt: '', caption: '', noteId: [10] }, blocks: [{ type: 'paragraph', html: 'Texte' }] }]);
+  const gallery = '<!-- wp:gallery {"linkTo":"none"} -->\n<figure class="wp-block-gallery has-nested-images columns-default is-cropped">' + im(1) + '\n\n' + im(2, 11) + '</figure>\n<!-- /wp:gallery -->';
+  const all = [im(3, 1), cover, cols, gallery].join('\n\n');
+  const blocks = G.fromGutenberg(all, parseHtml);
+  assert.deepStrictEqual(blocks.map(b => b.type), ['image', 'cover', 'columns', 'gallery']);
+  assert.strictEqual(G.toGutenberg(blocks), all);
+  assert.deepStrictEqual(G.noteIdsIn(all), [1, 7, 8, 9, 10, 11]);
+});
+
+test('notes : un bloc qui porte d\'autres métadonnées reste gardé tel quel', () => {
+  const markup = '<!-- wp:paragraph {"metadata":{"name":"Intro","noteId":[1]}} -->\n<p>Texte</p>\n<!-- /wp:paragraph -->';
+  assert.deepStrictEqual(G.fromGutenberg(markup, parseHtml), [{ type: 'raw', raw: markup, name: 'core/paragraph' }]);
+});
+
+test('notes : comparaison du texte sans les notes, surlignages d\'autres outils conservés', () => {
+  assert.ok(G.sameText(p('Un ' + mark(2, 'deux') + ' trois', [2]), p('Un deux trois')));
+  assert.ok(!G.sameText(p('Un deux trois', [2]), p('Un deux quatre')));
+  const other = '<mark style="color:red" class="has-inline-color">x ' + mark(3, 'y') + '</mark>';
+  assert.strictEqual(G.stripNotes(other), '<mark style="color:red" class="has-inline-color">x y</mark>');
+  assert.strictEqual(gb('<p><mark>simple</mark> <mark class="wp-note" data-id="new">a</mark></p>'), p('simple a'));
+});
+
+test('notes : celles posées sur le site pendant la rédaction sont reprises sans perdre le texte', () => {
+  const merge = (mine, site) => { const r = G.mergeNotes(G.fromGutenberg(mine, parseHtml), G.fromGutenberg(site, parseHtml)); return { ...r, out: G.toGutenberg(r.blocks) }; };
+  const site = [p('Le marché ouvre samedi matin.', [1]), p('Rendez-vous sur la ' + mark(2, 'grande place') + ' du bourg.', [2]), p('Fin.')].join('\n\n');
+  // rien changé dans l'app
+  const same = merge([p('Le marché ouvre samedi matin.'), p('Rendez-vous sur la grande place du bourg.'), p('Fin.')].join('\n\n'), site);
+  assert.strictEqual(same.out, site);
+  assert.ok(same.changed);
+  // paragraphe ajouté devant, second paragraphe retouché
+  const edited = merge([p('Nouveau début sans rapport.'), p('Le marché ouvre samedi matin.'), p('Ajout au milieu.'), p('Rendez-vous sur la grande place du bourg, près de l’église.'), p('Fin.')].join('\n\n'), site);
+  assert.strictEqual(edited.out, [p('Nouveau début sans rapport.'), p('Le marché ouvre samedi matin.', [1]), p('Ajout au milieu.'),
+    p('Rendez-vous sur la ' + mark(2, 'grande place') + ' du bourg, près de l’église.', [2]), p('Fin.')].join('\n\n'));
+  assert.ok(!merge(site, site).changed);
+});
+
+test('notes : relier une note au texte du site sans y envoyer les modifications en cours', () => {
+  const read = (m) => G.fromGutenberg(m, parseHtml);
+  const list = (a, b) => '<!-- wp:list -->\n<ul class="wp-block-list"><!-- wp:list-item' + a + ' -->\n<li>Un</li>\n<!-- /wp:list-item -->\n\n<!-- wp:list-item' + b + ' -->\n<li>Deux</li>\n<!-- /wp:list-item --></ul>\n<!-- /wp:list -->';
+  const site = [p('Le marché ouvre samedi matin.', [1]), p('Rendez-vous sur la grande place du bourg.'), list('', '')].join('\n\n');
+  const app = [p('Paragraphe pas encore envoyé.'), p('Le marché ouvre samedi matin.'), p('Rendez-vous sur la ' + mark(9, 'grande place') + ' du bourg, à midi.', [9]), list('', ' {"metadata":{"noteId":[9]}}')].join('\n\n');
+  assert.strictEqual(G.toGutenberg(G.addNotes(read(site), read(app)).blocks),
+    [p('Le marché ouvre samedi matin.', [1]), p('Rendez-vous sur la ' + mark(9, 'grande place') + ' du bourg.', [9]), list('', ' {"metadata":{"noteId":[9]}}')].join('\n\n'));
+});

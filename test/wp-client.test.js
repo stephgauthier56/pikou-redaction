@@ -99,7 +99,7 @@ test('mes brouillons : liste et réouverture', async () => {
   const img = await c.uploadMedia({ bytes: Buffer.from('jpeg'), filename: 'une.jpg', mimeType: 'image/jpeg' });
   const a = await c.saveDraft({ title: 'Premier & co', content: 'A', categories: [2, 3], featuredMedia: img.id });
   const b = await c.saveDraft({ title: 'Second', content: 'B', forReview: true });
-  const list = await c.listMyDrafts();
+  const list = await c.listDrafts();
   const ids = list.map(d => d.id);
   assert.ok(ids.includes(a.id) && ids.includes(b.id));
   assert.strictEqual(list.find(d => d.id === b.id).status, 'pending');
@@ -112,14 +112,14 @@ test('mes brouillons : liste et réouverture', async () => {
   // un article publié entre-temps ne se rouvre pas
   store.posts.get(a.id).status = 'publish';
   await assert.rejects(() => c.getDraft(a.id), /n'est plus un brouillon/);
-  assert.ok(!(await c.listMyDrafts()).some(x => x.id === a.id));
+  assert.ok(!(await c.listDrafts()).some(x => x.id === a.id));
 });
 
 test('les articles d\'une autre autrice ne sont pas listés', async () => {
   const c = author();
   await c.login();
   store.posts.set(9999, { id: 9999, author: 1234, status: 'draft', title: 'Autre', content: '' });
-  assert.ok(!(await c.listMyDrafts()).some(x => x.id === 9999));
+  assert.ok(!(await c.listDrafts()).some(x => x.id === 9999));
 });
 
 test('coupure réseau signalée comme telle', async () => {
@@ -127,7 +127,76 @@ test('coupure réseau signalée comme telle', async () => {
   await c.login();
   store.offline = true;
   try {
-    await assert.rejects(() => c.listMyDrafts(), (e) => e.code === 'network');
+    await assert.rejects(() => c.listDrafts(), (e) => e.code === 'network');
     await assert.rejects(() => author().login(), (e) => e.code === 'network');
   } finally { store.offline = false; }
+});
+
+test('notes de relecture : fils, réponses, résolution et nombre de notes ouvertes', async () => {
+  const c = author();
+  await c.login();
+  const a = await c.saveDraft({ title: 'Annoté', content: 'A' });
+  const b = await c.saveDraft({ title: 'Sans note', content: 'B' });
+  assert.strictEqual(a.content, 'A');
+  const note = (id, parent, status, content, meta) => store.notes.push({ id, post: a.id, parent, status, content, author_name: 'L&rsquo;équipe &amp; co', date: '2026-12-31T10:40:15', ...(meta ? { meta } : {}) });
+  note(1, 0, 'hold', 'Préciser la date');
+  note(2, 1, 'hold', 'Réponse');
+  note(3, 0, 'approved', 'Résolue');
+  note(4, 3, 'approved', '', { _wp_note_status: 'resolved' });
+  for (let i = 10; i < 130; i++) note(i, 1, 'hold', 'r' + i); // plus d'une page
+  const threads = await c.getNotes(a.id);
+  assert.deepStrictEqual(threads.map(t => [t.id, t.resolved, t.replies.length]), [[1, false, 121], [3, true, 1]]);
+  assert.strictEqual(threads[1].replies[0].event, 'resolved');
+  const list = await c.listDrafts();
+  assert.strictEqual(list.find(d => d.id === a.id).openNotes, 1);
+  assert.strictEqual(list.find(d => d.id === b.id).openNotes, 0);
+  store.notes.length = 0;
+});
+
+test('notes refusées par le site : la liste des brouillons reste disponible', async () => {
+  const c = author();
+  await c.login();
+  const listNotes = c.listNotes;
+  c.listNotes = async () => { throw new Error('refusé'); };
+  assert.ok((await c.listDrafts()).length);
+  c.listNotes = listNotes;
+});
+
+test('brouillons de toute l\'équipe pour un compte Éditeur, les siens seulement pour un compte Auteur', async () => {
+  const a = author();
+  await a.login();
+  const theirs = await a.saveDraft({ title: 'Article de Marie', content: 'M' });
+  const e = new WpClient({ siteUrl: site, username: 'editrice', appPassword: 'eeee eeee eeee eeee eeee eeee' });
+  await e.login();
+  const own = await e.saveDraft({ title: 'Article de Nina', content: 'N' });
+  const list = await e.listDrafts();
+  const m = list.find(d => d.id === theirs.id);
+  assert.deepStrictEqual([m.mine, m.author], [false, 'Marie Autrice']);
+  assert.strictEqual(list.find(d => d.id === own.id).mine, true);
+  assert.strictEqual((await e.getDraft(theirs.id)).content, 'M');
+  await e.saveDraft({ id: theirs.id, title: 'Article de Marie', content: 'M corrigé' });
+  assert.strictEqual(store.posts.get(theirs.id).author, 7, 'l’article reste à son auteur');
+  assert.ok(!(await a.listDrafts()).some(d => d.id === own.id));
+});
+
+test('ajouter une note, répondre, résoudre et rouvrir', async () => {
+  const c = author();
+  await c.login();
+  const a = await c.saveDraft({ title: 'À commenter', content: 'A', categories: [2], forReview: true });
+  const n = await c.addNote({ postId: a.id, text: ' 3 < 4 & <b>gras</b> ' });
+  await c.addNote({ postId: a.id, parent: n.id, text: 'Réponse' });
+  assert.strictEqual(store.notes.find(x => x.id === n.id).content, '3 &lt; 4 &amp; &lt;b&gt;gras&lt;/b&gt;');
+  await assert.rejects(() => c.addNote({ postId: a.id, text: '  ' }), /vide/);
+  await c.setNoteResolved({ postId: a.id, id: n.id, resolved: true });
+  let [t] = await c.getNotes(a.id);
+  assert.deepStrictEqual([t.resolved, t.replies.map(r => r.event)], [true, [null, 'resolved']]);
+  await c.setNoteResolved({ postId: a.id, id: n.id, resolved: false });
+  [t] = await c.getNotes(a.id);
+  assert.deepStrictEqual([t.resolved, t.replies.length], [false, 3]);
+  await c.saveContent({ id: a.id, content: 'B' });
+  const p = store.posts.get(a.id);
+  assert.deepStrictEqual([p.content, p.status, p.title, p.categories], ['B', 'pending', 'À commenter', [2]], 'seul le contenu change');
+  p.status = 'publish';
+  await assert.rejects(() => c.saveContent({ id: a.id, content: 'C' }), /plus un brouillon/);
+  store.notes.length = 0;
 });
