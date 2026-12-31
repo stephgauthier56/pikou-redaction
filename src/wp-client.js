@@ -100,7 +100,7 @@ class WpClient {
     if (status === 401 || code === 'incorrect_password' || code === 'invalid_username' || code === 'invalid_email') {
       return new WpError("Identifiant ou mot de passe d'application incorrect.", { status, code });
     }
-    if (code === 'rest_cannot_create' || code === 'rest_cannot_edit') {
+    if (code === 'rest_cannot_create' || code === 'rest_cannot_edit' || code === 'rest_cannot_create_note') {
       return new WpError("Votre compte n'a pas le droit de créer ou modifier cet article.", { status, code });
     }
     if (status === 413) return new WpError("L'image est trop lourde pour le site.", { status, code });
@@ -281,6 +281,36 @@ class WpClient {
     return Array.from(threads.values());
   }
 
+  /** Ajoute une note (ou une réponse, avec `parent`) à un article. `text` est du texte simple. */
+  async addNote({ postId, parent, text }) {
+    const content = String(text || '').trim();
+    if (!content) throw new WpError('La note est vide.');
+    const { data } = await this.request('POST', 'wp/v2/comments', {
+      json: { post: Number(postId), type: 'note', status: 'hold', parent: Number(parent) || 0, content: escapeHtml(content) }
+    });
+    return { id: data.id };
+  }
+
+  /** Marque une note comme résolue, ou la rouvre, de la même façon que l'éditeur de WordPress. */
+  async setNoteResolved({ postId, id, resolved }) {
+    const status = resolved ? 'approved' : 'hold';
+    await this.request('POST', 'wp/v2/comments/' + Number(id), { json: { status } });
+    try { // trace visible dans le fil : qui l'a fait, et quand
+      await this.request('POST', 'wp/v2/comments', {
+        json: { post: Number(postId), type: 'note', status, parent: Number(id), content: '', meta: { _wp_note_status: resolved ? 'resolved' : 'reopen' } }
+      });
+    } catch (e) { console.error('Suivi de la note :', e.message); }
+    return true;
+  }
+
+  /** Remplace le contenu seul d'un article non publié (lien vers une note) : ni titre, ni statut, ni catégories. */
+  async saveContent({ id, content }) {
+    const { data: current } = await this.request('GET', 'wp/v2/posts/' + Number(id), { query: { context: 'edit', _fields: 'id,status' } });
+    if (!EDITABLE.includes(current.status)) throw new WpError("Cet article n'est plus un brouillon sur le site.", { code: 'not_draft' });
+    const { data } = await this.request('POST', 'wp/v2/posts/' + Number(id), { json: { content: String(content) } });
+    return { content: (data.content && data.content.raw) ?? null };
+  }
+
   /** Un brouillon, avec son contenu brut (blocs Gutenberg) pour le rouvrir dans l'éditeur. */
   async getDraft(id) {
     const { data: p } = await this.request('GET', 'wp/v2/posts/' + Number(id), {
@@ -344,6 +374,8 @@ class WpClient {
 
 // Seuls statuts que l'application lit ou écrit : jamais « publish » ni « future ».
 const EDITABLE = ['draft', 'pending', 'auto-draft'];
+
+function escapeHtml(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 
 function decodeEntities(s) {
   return String(s)

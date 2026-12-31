@@ -103,6 +103,19 @@ function createMockWp({ users, siteName } = {}) {
       return send(200, { id: m.id, source_url: base + '/wp-content/uploads/' + m.filename,
         media_details: { sizes: { large: { source_url: base + '/wp-content/uploads/large-' + m.filename } } } });
     }
+    const cm = /^\/wp\/v2\/comments(?:\/(\d+))?$/.exec(route);
+    if (cm && req.method === 'POST') {
+      const body = JSON.parse(raw.toString('utf8') || '{}');
+      const old = cm[1] && store.notes.find(n => n.id === Number(cm[1]));
+      if (cm[1] && !old) return send(404, { code: 'rest_comment_invalid_id', message: 'ID invalide' });
+      const post = store.posts.get(old ? old.post : body.post);
+      if (!post || !canEdit(post)) return send(403, { code: 'rest_cannot_create_note', message: 'Pas le droit' });
+      if (old) { Object.assign(old, { status: body.status }); return send(200, old); }
+      if (!body.content && !body.meta) return send(400, { code: 'rest_comment_content_invalid', message: 'Note vide' });
+      const n = { id: store.nextId++, post: post.id, parent: body.parent || 0, status: body.status, content: body.content, author_name: user.name, date: new Date().toISOString().slice(0, 19), ...(body.meta ? { meta: body.meta } : {}) };
+      store.notes.push(n);
+      return send(201, n);
+    }
     if (route === '/wp/v2/comments' && req.method === 'GET') {
       // comme WordPress : les notes d'un article ne sont lisibles que par qui peut le modifier
       const q = url.searchParams;

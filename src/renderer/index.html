@@ -123,7 +123,7 @@
           <summary></summary>
           <div class="notes-list"></div>
         </details>
-        <p class="hint">Cliquez sur une note pour voir le passage. Pour répondre ou la marquer comme résolue, <button id="notes-wp" type="button" class="link">ouvrez l'article dans WordPress</button>.</p>
+        <p class="hint">Cliquez sur une note pour voir le passage. Pour en ajouter une : clic droit dans l'article.</p>
       </div>
       <div class="card">
         <h2>Envoi</h2>
@@ -200,6 +200,22 @@
       <span class="spacer"></span>
       <button value="cancel" type="button" id="video-cancel">Annuler</button>
       <button value="ok" class="primary">Ajouter</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Note de relecture -->
+<dialog id="note-dialog">
+  <form method="dialog" id="note-form">
+    <h2 id="note-title">Ajouter une note</h2>
+    <p id="note-passage" class="note-passage"></p>
+    <textarea id="note-input" rows="4" spellcheck="true" aria-labelledby="note-title"></textarea>
+    <p class="hint">Visible par l'équipe dans l'application et dans WordPress, jamais sur le site public.</p>
+    <p id="note-error" class="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button value="cancel" type="button" id="note-cancel">Annuler</button>
+      <button value="ok" class="primary" id="note-ok">Ajouter</button>
     </div>
   </form>
 </dialog>

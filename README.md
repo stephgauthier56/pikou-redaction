@@ -27,12 +27,13 @@ et le publie depuis WordPress. L'application ne peut pas publier.
   ou programmé entre-temps, l'application refuse de l'écraser.
 - **Prêt à être relu** : la case envoie l'article au statut *En attente de relecture* (`pending`) au lieu de *Brouillon*.
 - **Brouillons** : liste des brouillons et articles en attente de toute l'équipe, avec leur auteur, pour en rouvrir un.
-  WordPress décide de ce qui est visible : il faut le droit `edit_others_posts` (rôle *Éditeur*) pour voir ceux des
-  autres ; un compte *Auteur* ne voit que les siens. Les blocs que
+  WordPress décide de ce qui est visible : il faut le droit `edit_others_posts` (rôle *Éditeur* ; ajouté au rôle
+  *Auteur* sur pikoupanez.info) pour voir ceux des autres. Les blocs que
   l'application ne sait pas reproduire à l'identique (colonnes, tableau, paragraphe centré…) sont gardés tels quels
   et affichés comme « modifiables seulement dans WordPress ».
 - **Notes de relecture** : les notes de l'éditeur WordPress (6.9 et suivants) sont lues à l'ouverture de l'article, au
-  démarrage, après chaque envoi et avec « Actualiser ». Elles sont affichées, pas modifiables : on y répond dans WordPress.
+  démarrage, après chaque envoi et avec « Actualiser ». Clic droit dans l'article (ou boutons
+  de la carte) pour en ajouter, répondre, résoudre ou rouvrir ; seul le lien vers le passage est alors écrit dans l'article du site.
   Le lien entre une note et son passage (`metadata.noteId`, et `<mark class="wp-note">` pour quelques mots depuis la 7.2)
   est conservé à l'envoi. Si le texte a changé sur le site entre-temps, l'application demande avant de le remplacer.
 - **Aperçu** et **compteur** de mots / temps de lecture.

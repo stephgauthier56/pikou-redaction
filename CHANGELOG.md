@@ -10,13 +10,15 @@ et les numéros de version suivent le [versionnage sémantique](https://semver.o
 - **Notes de relecture** : les notes posées dans l'éditeur de WordPress (6.9 et suivants) s'affichent dans l'application.
   Le passage annoté est surligné, une carte « Notes de relecture » liste les remarques et leurs réponses,
   et la liste des brouillons indique le nombre de notes ouvertes. Les notes résolues sont repliées, sans surlignage.
-  Pour répondre à une note ou la résoudre, il faut encore passer par WordPress.
+- **Commenter depuis l'application** : clic droit sur un passage pour ajouter une note sur les mots sélectionnés ou sur
+  tout le paragraphe, y répondre ou la marquer comme résolue. La note est visible aussitôt dans WordPress ; le texte
+  en cours de modification, lui, n'est pas envoyé.
 - Un passage annoté reste **modifiable** dans l'application et garde sa note quand l'article est renvoyé, y compris
   s'il devient un titre, une liste ou une citation. Les notes posées sur le site pendant la rédaction sont reprises à l'envoi.
 
 ### Modifié
 - « Mes brouillons » devient **Brouillons** : la liste montre les articles non publiés de toute l'équipe, avec le nom de
-  leur auteur. Un compte WordPress *Auteur* ne voit toujours que les siens : le droit de voir les autres dépend du site.
+  leur auteur. WordPress décide de ce que chaque compte peut ouvrir.
 - Avant de mettre à jour un article, l'application vérifie que son texte n'a pas été changé sur le site entre-temps
   (par la personne qui relit, par exemple). Si c'est le cas, elle demande avant de le remplacer.
 

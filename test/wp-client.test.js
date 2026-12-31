@@ -178,3 +178,25 @@ test('brouillons de toute l\'équipe pour un compte Éditeur, les siens seulemen
   assert.strictEqual(store.posts.get(theirs.id).author, 7, 'l’article reste à son auteur');
   assert.ok(!(await a.listDrafts()).some(d => d.id === own.id));
 });
+
+test('ajouter une note, répondre, résoudre et rouvrir', async () => {
+  const c = author();
+  await c.login();
+  const a = await c.saveDraft({ title: 'À commenter', content: 'A', categories: [2], forReview: true });
+  const n = await c.addNote({ postId: a.id, text: ' 3 < 4 & <b>gras</b> ' });
+  await c.addNote({ postId: a.id, parent: n.id, text: 'Réponse' });
+  assert.strictEqual(store.notes.find(x => x.id === n.id).content, '3 &lt; 4 &amp; &lt;b&gt;gras&lt;/b&gt;');
+  await assert.rejects(() => c.addNote({ postId: a.id, text: '  ' }), /vide/);
+  await c.setNoteResolved({ postId: a.id, id: n.id, resolved: true });
+  let [t] = await c.getNotes(a.id);
+  assert.deepStrictEqual([t.resolved, t.replies.map(r => r.event)], [true, [null, 'resolved']]);
+  await c.setNoteResolved({ postId: a.id, id: n.id, resolved: false });
+  [t] = await c.getNotes(a.id);
+  assert.deepStrictEqual([t.resolved, t.replies.length], [false, 3]);
+  await c.saveContent({ id: a.id, content: 'B' });
+  const p = store.posts.get(a.id);
+  assert.deepStrictEqual([p.content, p.status, p.title, p.categories], ['B', 'pending', 'À commenter', [2]], 'seul le contenu change');
+  p.status = 'publish';
+  await assert.rejects(() => c.saveContent({ id: a.id, content: 'C' }), /plus un brouillon/);
+  store.notes.length = 0;
+});

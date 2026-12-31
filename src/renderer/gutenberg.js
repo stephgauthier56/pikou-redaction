@@ -671,6 +671,29 @@
    * garde son texte et reçoit les notes du bloc du site qui était à la même place.
    */
   function mergeNotes(mine, theirs) {
+    const { mineFor, exact } = pair(mine, theirs);
+    const out = mine.slice();
+    mineFor.forEach((j, i) => { if (j >= 0) out[j] = exact[i] ? theirs[i] : withNotesOf(mine[j], theirs[i], mergeNotes); });
+    return { blocks: out, changed: differ(out, mine) };
+  }
+
+  /**
+   * Ajoute aux blocs `mine` les notes des blocs `noted`, sans rien changer d'autre : sert à relier une note
+   * créée dans l'application à l'article du site, sans envoyer le texte en cours de modification.
+   */
+  function addNotes(mine, noted) {
+    const { mineFor } = pair(mine, noted);
+    const out = mine.slice();
+    mineFor.forEach((j, i) => { if (j >= 0) out[j] = withNotesOf(mine[j], noted[i], addNotes); });
+    return { blocks: out, changed: differ(out, mine) };
+  }
+
+  function differ(a, b) {
+    return a.some((x, i) => x !== b[i] && normalizeMarkup(blockToGutenberg(x)) !== normalizeMarkup(blockToGutenberg(b[i])));
+  }
+
+  /* Retrouve, pour chaque bloc de `theirs`, le bloc de `mine` qui lui correspond (-1 si aucun). */
+  function pair(mine, theirs) {
     const sig = (b) => normalizeMarkup(stripNotes(blockToGutenberg(b)));
     const a = mine.map(sig), t = theirs.map(sig);
     const mineFor = new Array(t.length).fill(-1);
@@ -682,8 +705,7 @@
     let last = 0;
     for (let i = 0; i < t.length; i++) if (take(i, last)) last = mineFor[i] + 1;
     for (let i = 0; i < t.length; i++) if (mineFor[i] < 0) take(i, 0); // bloc déplacé
-    const out = mine.slice();
-    for (let i = 0; i < t.length; i++) if (mineFor[i] >= 0) out[mineFor[i]] = theirs[i];
+    const exact = mineFor.map(j => j >= 0);
     for (let i = 0; i < t.length; i++) {
       if (mineFor[i] >= 0) continue;
       // bloc retouché dans l'application : celui, du même type, dont les mots se ressemblent le plus
@@ -696,10 +718,8 @@
       if (j < 0) continue;
       used.add(j);
       mineFor[i] = j;
-      out[j] = withNotesOf(mine[j], theirs[i]);
     }
-    const changed = out.some((b, i) => b !== mine[i] && normalizeMarkup(blockToGutenberg(b)) !== normalizeMarkup(blockToGutenberg(mine[i])));
-    return { blocks: out, changed };
+    return { mineFor, exact };
   }
 
   /* Part de mots communs entre deux balisages (0 à 1). */
@@ -717,15 +737,15 @@
     return { noteId: ids.length === noteList(a).length ? a : ids };
   }
 
-  function withNotesOf(b, site) {
+  function withNotesOf(b, site, combine) {
     const out = { ...b, ...unionNotes(b.noteId, site.noteId) };
     if (typeof b.html === 'string') out.html = remark(b.html, site.html);
-    if (b.type === 'cover' || b.type === 'columns') out.blocks = mergeNotes(b.blocks, site.blocks).blocks;
+    if (b.type === 'cover' || b.type === 'columns') out.blocks = combine(b.blocks, site.blocks).blocks;
     if (b.type === 'columns') out.image = { ...b.image, ...unionNotes(b.image.noteId, site.image.noteId) };
     const key = b.type === 'list' ? 'items' : b.type === 'quote' ? 'paragraphs' : null;
     if (key) {
       const asBlocks = (x) => x[key].map((html, i) => ({ type: 'paragraph', html, ...(x.innerNotes && x.innerNotes[i] !== undefined ? { noteId: x.innerNotes[i] } : {}) }));
-      const merged = mergeNotes(asBlocks(b), asBlocks(site)).blocks;
+      const merged = combine(asBlocks(b), asBlocks(site)).blocks;
       out[key] = merged.map(x => x.html);
       delete out.innerNotes;
       Object.assign(out, innerNotes(merged.map(x => x.noteId)));
@@ -746,5 +766,5 @@
     return html;
   }
 
-  return { stripNotes, sameText, noteIdsIn, mergeNotes, noteList, parseBlocks, toGutenberg, toEditorHtml, fromGutenberg, splitTopLevel, normalizeMarkup, youtubeId, safeHref, escapeText, escapeAttr };
+  return { stripNotes, sameText, noteIdsIn, mergeNotes, addNotes, noteList, parseBlocks, toGutenberg, toEditorHtml, fromGutenberg, splitTopLevel, normalizeMarkup, youtubeId, safeHref, escapeText, escapeAttr };
 });

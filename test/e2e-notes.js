@@ -75,7 +75,7 @@ const mark = (id, html) => '<mark class="wp-note" data-id="' + id + '">' + html 
     await page.waitForSelector('#notes-card:not([hidden])');
     assert.strictEqual(await page.locator('#content .pk-raw').count(), 0, 'les blocs annotés restent modifiables');
     assert.deepStrictEqual(await page.locator('#notes-list .note').evaluateAll(n => n.map(x => x.dataset.note)), ['1', '2', '6'], 'ordre de l’article, sans passage à la fin');
-    assert.match(await page.textContent('#notes-list .note >> nth=0'), /Le marché ouvre.*Préciser la date.*C’est le 9 janvier/s);
+    assert.match(await page.textContent('#notes-list > .note >> nth=0'), /Le marché ouvre.*Préciser la date.*C’est le 9 janvier/s);
     assert.match(await page.textContent('#notes-list .note >> nth=1'), /« grande place »/);
     assert.match(await page.textContent('#notes-list .note >> nth=2'), /Passage supprimé/);
     assert.strictEqual(await page.evaluate(() => window.__xss), undefined, 'le HTML des notes n’est jamais exécuté');
@@ -146,6 +146,78 @@ const mark = (id, html) => '<mark class="wp-note" data-id="' + id + '">' + html 
     assert.strictEqual(await page.textContent('#notes-resolved summary'), '2 notes résolues');
     assert.strictEqual(await page.locator('#content p[data-note-open]').count(), 1);
 
+    // Clic droit : commenter, répondre, résoudre. Le menu natif est remplacé par une copie que le test peut lire.
+    await app.evaluate(({ Menu }) => { Menu.prototype.popup = function () { globalThis.lastMenu = this; }; });
+    const rightClick = async (target, opts) => {
+      await app.evaluate(() => { globalThis.lastMenu = null; });
+      await target.click({ button: 'right', ...opts });
+      for (let i = 0; i < 40; i++) {
+        const labels = await app.evaluate(() => globalThis.lastMenu && globalThis.lastMenu.items.map(m => m.label));
+        if (labels) return labels;
+        await page.waitForTimeout(50);
+      }
+      return [];
+    };
+    const choose = (label) => app.evaluate((_e, l) => { globalThis.lastMenu.items.find(m => m.label === l).click(); }, label);
+    const write = async (text) => {
+      await page.waitForSelector('#note-dialog[open]');
+      await page.fill('#note-input', text);
+      await page.click('#note-ok');
+      await page.waitForFunction(() => !document.getElementById('note-dialog').open);
+    };
+    const select = (sel, words) => page.evaluate(([s, w]) => {
+      const n = [...document.querySelector(s).childNodes].find(x => x.nodeType === 3 && x.data.includes(w));
+      document.getElementById('content').focus();
+      const r = document.createRange(); r.setStart(n, n.data.indexOf(w)); r.setEnd(n, n.data.indexOf(w) + w.length);
+      const g = getSelection(); g.removeAllRanges(); g.addRange(r);
+    }, [sel, words]);
+    const first = page.locator('#content > p').first();
+    // des modifications pas encore envoyées ne partent pas avec la note
+    await caretAtEnd('#content h3');
+    await page.keyboard.type(' bis');
+    await select('#content > p', 'samedi');
+    const box = await page.evaluate(() => { const r = getSelection().getRangeAt(0).getBoundingClientRect(), b = document.querySelector('#content > p').getBoundingClientRect(); return { x: r.x + r.width / 2 - b.x, y: r.y + r.height / 2 - b.y }; });
+    const labels = await rightClick(first, { position: box });
+    assert.ok(labels.includes('Commenter la sélection…') && labels.includes('Commenter tout le paragraphe…'), labels.join());
+    await choose('Commenter la sélection…');
+    await page.waitForSelector('#note-dialog[open]');
+    assert.strictEqual(await page.textContent('#note-passage'), '« samedi »');
+    await shot('note-ajout');
+    await write('Pas plutôt <dimanche> ?');
+    const added = store.notes.at(-1);
+    assert.deepStrictEqual([added.content, added.status, added.author_name], ['Pas plutôt &lt;dimanche&gt; ?', 'hold', 'Marie Autrice']);
+    assert.ok(saved().includes('Le marché ouvre ' + mark(added.id, 'samedi') + ' matin. Précision.'), saved());
+    assert.ok(!saved().includes('déjà revu bis'), 'modification en cours non envoyée');
+    assert.ok(await page.evaluate(() => window.__pikouTest.state.dirty), 'elle reste à envoyer');
+    assert.match(await page.textContent('#notes-list .note[data-note="' + added.id + '"]'), /« samedi ».*Pas plutôt <dimanche>/s);
+
+    // répondre et résoudre par clic droit sur le passage
+    assert.ok((await rightClick(page.locator('#content mark[data-id="' + added.id + '"]'))).includes('Répondre à la note…'));
+    await choose('Répondre à la note…');
+    await write('Non, samedi.');
+    assert.strictEqual(store.notes.at(-1).parent, added.id);
+    await rightClick(page.locator('#content mark[data-id="' + added.id + '"]'));
+    await choose('Marquer la note comme résolue');
+    await page.waitForFunction((id) => !document.querySelector('#notes-list [data-note="' + id + '"]'), added.id);
+    assert.strictEqual(added.status, 'approved');
+    await page.click('#notes-resolved summary');
+    await page.click('#notes-resolved .note[data-note="' + added.id + '"] [data-action="reopen"]');
+    await page.waitForSelector('#notes-list .note[data-note="' + added.id + '"]');
+    assert.strictEqual(added.status, 'hold');
+
+    // note sur un paragraphe entier qui n'est pas encore sur le site : le lien part avec l'article
+    await caretAtEnd('#content > p:last-child');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Tout nouveau paragraphe.');
+    await rightClick(page.locator('#content > p:last-child'), { position: { x: 400, y: 8 } });
+    await choose('Commenter tout le paragraphe…');
+    await write('À vérifier.');
+    const late = store.notes.at(-1);
+    assert.ok(!saved().includes('Tout nouveau') && !saved().includes(String(late.id)));
+    await send();
+    assert.ok(saved().endsWith(p('Tout nouveau paragraphe.', late.id)), saved());
+    assert.ok(saved().includes('déjà revu bis') && saved().includes(mark(added.id, 'samedi')));
+
     // Texte corrigé sur le site : rien n’est écrasé sans accord
     const corrected = saved().replace('Un titre déjà revu', 'Un titre corrigé par la relecture');
     store.posts.get(ID).content = corrected;
@@ -158,7 +230,7 @@ const mark = (id, html) => '<mark class="wp-note" data-id="' + id + '">' + html 
     await page.waitForSelector('#confirm-dialog[open]');
     await page.click('#confirm-ok');
     await page.waitForFunction(() => document.getElementById('save-error').hidden && !window.__pikouTest.state.sending);
-    assert.ok(saved().includes('Un titre déjà revu'), 'remplacé après accord');
+    assert.ok(saved().includes('Un titre déjà revu bis'), 'remplacé après accord');
 
     // Compte Éditeur : les brouillons de l'équipe sont listés avec leur auteur
     await page.click('#logout-btn');
@@ -178,6 +250,9 @@ const mark = (id, html) => '<mark class="wp-note" data-id="' + id + '">' + html 
 
     // Nouvel article : plus aucune note
     await page.click('#new-btn');
+    await page.click('#content');
+    await page.keyboard.type('Nouveau.');
+    assert.ok((await rightClick(page.locator('#content > p').first())).includes('Commenter : envoyez d’abord l’article en brouillon'));
     assert.ok(await page.isHidden('#notes-card'));
     console.log('Notes de relecture : tout est bon.');
   } finally {

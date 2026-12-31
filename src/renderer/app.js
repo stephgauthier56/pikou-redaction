@@ -1313,8 +1313,8 @@
     };
   }
 
-  function cleanPastedNotes(root) {
-    const known = new Set(state.notes.map(n => n.id));
+  /** Ne garde dans `root` que les liens vers ces notes ; renvoie celles qui y étaient. */
+  function cleanPastedNotes(root, known = new Set(state.notes.map(n => n.id))) {
     const moved = [];
     root.querySelectorAll('[data-note-id]').forEach(n => {
       const ids = noteIdsOf(n).filter(i => known.has(i));
@@ -1358,8 +1358,8 @@
 
   function noteCard(note) {
     const node = passageOf(note.id);
-    const card = el('button', { type: 'button', className: 'note', dataset: { note: String(note.id) } },
-      el('span', { className: 'note-passage' + (node ? '' : ' lost'), text: node ? passageText(node) : 'Passage supprimé ou modifié' }),
+    const card = el('div', { className: 'note', dataset: { note: String(note.id) } },
+      el('button', { type: 'button', className: 'note-passage' + (node ? '' : ' lost'), text: node ? passageText(node) : 'Passage supprimé ou modifié' }),
       el('span', { className: 'note-meta', text: note.author + ' · ' + formatDate(note.date) }),
       el('span', { className: 'note-text', text: noteText(note.html) }));
     for (const a of note.replies) {
@@ -1370,6 +1370,9 @@
         el('span', { className: 'note-meta', text: a.author + (event ? ' ' + event : '') + ' · ' + formatDate(a.date) }),
         ...(text ? [el('span', { className: 'note-text', text })] : [])));
     }
+    const action = (name, text) => el('button', { type: 'button', text, dataset: { action: name } });
+    card.append(el('span', { className: 'note-actions' },
+      ...(note.resolved ? [action('reopen', 'Rouvrir')] : [action('reply', 'Répondre'), action('resolve', 'Marquer comme résolue')])));
     return card;
   }
 
@@ -1406,6 +1409,8 @@
   $('notes-card').addEventListener('click', (e) => {
     const card = e.target.closest('.note');
     if (!card) return;
+    const b = e.target.closest('[data-action]');
+    if (b) return noteAction({ name: b.dataset.action, id: Number(card.dataset.note) });
     const node = passageOf(Number(card.dataset.note));
     if (node) flash(node); else toast('Le passage de cette note n’est plus dans l’article.');
   });
@@ -1416,7 +1421,6 @@
     const card = ids.map(id => $('notes-list').querySelector('[data-note="' + id + '"]')).find(Boolean);
     if (card) flash(card);
   });
-  $('notes-wp').addEventListener('click', () => { if (state.editUrl) api.openExternal(state.editUrl); });
   $('notes-refresh').addEventListener('click', async () => {
     const b = $('notes-refresh');
     b.disabled = true;
@@ -1442,15 +1446,163 @@
   /** Reporte dans l'éditeur les notes posées sur le site depuis la dernière lecture. */
   function adoptNotes(d) {
     const clone = articleClone();
-    const { blocks, changed } = G.mergeNotes(G.parseBlocks(clone), G.fromGutenberg(d.content, parseHtml));
+    let { blocks, changed } = G.mergeNotes(G.parseBlocks(clone), G.fromGutenberg(d.content, parseHtml));
+    // notes créées ici dont le lien n'est pas encore sur le site (coupure réseau, par exemple)
+    const linked = new Set(G.noteIdsIn(d.content));
+    const own = state.notes.map(n => n.id).filter(id => !linked.has(id) && passageOf(id));
+    if (own.length) {
+      cleanPastedNotes(clone, new Set(own));
+      const again = G.addNotes(blocks, G.parseBlocks(clone));
+      blocks = again.blocks;
+    }
     if (changed) {
       const at = caretOffset();
       renderBlocks(blocks);
       renderFeatured();
       restoreCaret(at);
+      paintNotes();
     }
     state.base = { title: d.title, content: d.content };
   }
+
+  /* ---------- Ajouter une note, répondre, résoudre ---------- */
+
+  let noteTarget = null; // { holder, range } visés par le dernier clic droit dans l'article
+
+  document.addEventListener('contextmenu', (e) => {
+    noteTarget = null;
+    const card = e.target.closest('.note');
+    if (card) { noteTarget = { note: Number(card.dataset.note) }; return; }
+    if (!els.content.contains(e.target) || e.target === els.content || e.target.closest('input')) return;
+    if (e.target.closest('.pk-raw')) return; // élément gardé tel quel : il se commente dans WordPress
+    const holder = holderOf(e.target);
+    if (!holder) return;
+    const mark = e.target.closest('mark.wp-note');
+    const open = new Set(state.notes.filter(n => !n.resolved).map(n => n.id));
+    noteTarget = { holder, range: selectedWords(holder), note: (mark ? [Number(mark.dataset.id)] : noteIdsOf(holder)).find(id => open.has(id)) };
+  });
+
+  function holderOf(node) {
+    const gallery = node.closest('.pk-gallery');
+    if (gallery) return gallery;
+    const h = node.closest('figure, p, h2, h3, h4, h5, h6, li');
+    return h && els.content.contains(h) && !h.classList.contains('uploading') ? h : null;
+  }
+
+  /** Mots sélectionnés, s'ils tiennent dans un seul bloc de texte. */
+  function selectedWords(holder) {
+    const sel = selectionInContent();
+    if (!sel || sel.isCollapsed || holder.tagName === 'FIGURE') return null;
+    const r = sel.getRangeAt(0);
+    return holder.contains(r.startContainer) && holder.contains(r.endContainer) && r.toString().trim() ? r.cloneRange() : null;
+  }
+
+  // Entrées du menu du clic droit, demandées par la fenêtre principale
+  window.__pikouNoteMenu = () => {
+    const t = noteTarget;
+    if (!t || document.querySelector('dialog[open]')) return [];
+    const items = [];
+    const note = t.note && state.notes.find(n => n.id === t.note);
+    if (note && note.resolved) items.push({ label: 'Rouvrir la note', action: 'reopen' });
+    else if (note) items.push({ label: 'Répondre à la note…', action: 'reply' }, { label: 'Marquer la note comme résolue', action: 'resolve' });
+    if (!t.holder) return items;
+    if (!state.postId) return [{ label: 'Commenter : envoyez d’abord l’article en brouillon', action: '', enabled: false }];
+    if (t.range) items.push({ label: 'Commenter la sélection…', action: 'add-words' });
+    const what = t.holder.tagName === 'FIGURE' ? 'cet élément' : t.holder.tagName === 'LI' ? 'cette ligne' : /^H/.test(t.holder.tagName) ? 'ce titre' : 'tout le paragraphe';
+    items.push({ label: 'Commenter ' + what + '…', action: 'add-block' });
+    return items;
+  };
+  window.__pikouNoteAction = (name) => { if (noteTarget) noteAction({ name, id: noteTarget.note, ...noteTarget }); };
+
+  async function noteAction({ name, id, holder, range }) {
+    if (state.offline) return toast('Pas de connexion : les notes demandent une connexion au site.');
+    if (name === 'resolve' || name === 'reopen') {
+      const r = await call(api.setNoteResolved, { postId: state.postId, id, resolved: name === 'resolve' });
+      if (!r.ok) return toast('La note n’a pas pu être modifiée : ' + r.error, 6000);
+      await loadNotes(true);
+      return toast(name === 'resolve' ? 'Note marquée comme résolue.' : 'Note rouverte.');
+    }
+    const words = name === 'add-words' ? range : null;
+    const node = name === 'reply' ? passageOf(id) : holder;
+    askNote({
+      title: name === 'reply' ? 'Répondre à la note' : 'Ajouter une note',
+      ok: name === 'reply' ? 'Répondre' : 'Ajouter',
+      passage: words ? '« ' + words.toString().trim() + ' »' : node ? passageText(node) : '',
+      send: async (text) => {
+        const postId = state.postId;
+        const r = await call(api.addNote, { postId, parent: name === 'reply' ? id : 0, text });
+        if (!r.ok) return r.error;
+        if (name === 'reply') { await loadNotes(true); toast('Réponse ajoutée.'); return ''; }
+        addNoteId(holder, r.value.id);
+        if (words) wrapWords(words, r.value.id);
+        await loadNotes(true);
+        const linked = await linkNote(postId, r.value.id);
+        if (!linked) markChanged();
+        saveLocalNow();
+        toast(linked ? 'Note ajoutée.' : 'Note ajoutée. Son passage sera indiqué sur le site au prochain envoi de l’article.', linked ? 3500 : 7000);
+        return '';
+      }
+    });
+  }
+
+  function wrapWords(range, id) {
+    const mark = document.createElement('mark');
+    mark.className = 'wp-note';
+    mark.dataset.id = String(id);
+    mark.append(range.extractContents());
+    range.insertNode(mark);
+    window.getSelection().collapse(mark, mark.childNodes.length);
+  }
+
+  /**
+   * Relie la note à son passage dans l'article du site, sans envoyer les autres modifications en cours.
+   * Renvoie false si le passage n'y existe pas encore : le lien partira avec l'article.
+   */
+  async function linkNote(postId, id) {
+    const r = await call(api.getDraft, postId);
+    if (!r.ok || state.postId !== postId) return false;
+    const clone = articleClone();
+    cleanPastedNotes(clone, new Set([id]));
+    const { blocks } = G.addNotes(G.fromGutenberg(r.value.content, parseHtml), G.parseBlocks(clone));
+    const content = G.toGutenberg(blocks);
+    if (!G.noteIdsIn(content).includes(id)) return false;
+    const same = sameArticle(r.value);
+    const s = await call(api.saveContent, { id: postId, content });
+    if (!s.ok) return false;
+    // si quelqu'un a changé le texte sur le site, on garde l'ancienne référence : l'envoi préviendra
+    if (same && state.base && s.value.content !== null) state.base = { title: r.value.title, content: s.value.content };
+    return true;
+  }
+
+  let noteSend = null;
+  const noteDialog = $('note-dialog');
+  function askNote({ title, ok, passage, send }) {
+    $('note-title').textContent = title;
+    $('note-passage').textContent = passage;
+    $('note-ok').textContent = ok;
+    $('note-input').value = '';
+    showError($('note-error'), '');
+    noteSend = send;
+    noteDialog.showModal();
+    $('note-input').focus();
+  }
+  $('note-cancel').addEventListener('click', () => noteDialog.close());
+  noteDialog.addEventListener('cancel', (e) => { if ($('note-ok').disabled) e.preventDefault(); }); // envoi en cours
+  $('note-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('note-form').requestSubmit(); }
+  });
+  $('note-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = $('note-input').value.trim();
+    if (!text) return showError($('note-error'), 'Écrivez votre note.');
+    if ($('note-ok').disabled) return;
+    $('note-ok').disabled = $('note-cancel').disabled = true;
+    let error;
+    try { error = await noteSend(text); } catch (err) { error = err.message || String(err); }
+    $('note-ok').disabled = $('note-cancel').disabled = false;
+    if (error) return showError($('note-error'), error);
+    noteDialog.close();
+  });
 
   /** Nouvelles notes et leurs passages (au démarrage, au retour du réseau, bouton « Actualiser »). */
   async function refreshNotes(loud) {

@@ -256,3 +256,12 @@ test('notes : celles posées sur le site pendant la rédaction sont reprises san
     p('Rendez-vous sur la ' + mark(2, 'grande place') + ' du bourg, près de l’église.', [2]), p('Fin.')].join('\n\n'));
   assert.ok(!merge(site, site).changed);
 });
+
+test('notes : relier une note au texte du site sans y envoyer les modifications en cours', () => {
+  const read = (m) => G.fromGutenberg(m, parseHtml);
+  const list = (a, b) => '<!-- wp:list -->\n<ul class="wp-block-list"><!-- wp:list-item' + a + ' -->\n<li>Un</li>\n<!-- /wp:list-item -->\n\n<!-- wp:list-item' + b + ' -->\n<li>Deux</li>\n<!-- /wp:list-item --></ul>\n<!-- /wp:list -->';
+  const site = [p('Le marché ouvre samedi matin.', [1]), p('Rendez-vous sur la grande place du bourg.'), list('', '')].join('\n\n');
+  const app = [p('Paragraphe pas encore envoyé.'), p('Le marché ouvre samedi matin.'), p('Rendez-vous sur la ' + mark(9, 'grande place') + ' du bourg, à midi.', [9]), list('', ' {"metadata":{"noteId":[9]}}')].join('\n\n');
+  assert.strictEqual(G.toGutenberg(G.addNotes(read(site), read(app)).blocks),
+    [p('Le marché ouvre samedi matin.', [1]), p('Rendez-vous sur la ' + mark(9, 'grande place') + ' du bourg.', [9]), list('', ' {"metadata":{"noteId":[9]}}')].join('\n\n'));
+});

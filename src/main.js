@@ -78,8 +78,8 @@ function createWindow() {
     if (!url.startsWith('file://')) { e.preventDefault(); }
   });
 
-  // Menu contextuel : correcteur orthographique + copier/coller
-  win.webContents.on('context-menu', (_e, params) => {
+  // Menu contextuel : correcteur orthographique, copier/coller, notes de relecture
+  win.webContents.on('context-menu', async (_e, params) => {
     const items = [];
     for (const s of params.dictionarySuggestions || []) {
       items.push({ label: s, click: () => win.webContents.replaceMisspelling(s) });
@@ -92,6 +92,12 @@ function createWindow() {
       items.push({ role: 'cut', label: 'Couper' }, { role: 'copy', label: 'Copier' }, { role: 'paste', label: 'Coller' }, { role: 'selectAll', label: 'Tout sélectionner' });
     } else if (params.selectionText) {
       items.push({ role: 'copy', label: 'Copier' });
+    }
+    // Notes de relecture : l'interface sait sur quoi porte le clic
+    const notes = await win.webContents.executeJavaScript('window.__pikouNoteMenu ? window.__pikouNoteMenu() : []').catch(() => []);
+    if (notes.length && items.length) items.push({ type: 'separator' });
+    for (const n of notes) {
+      items.push({ label: n.label, enabled: n.enabled !== false, click: () => win.webContents.executeJavaScript('window.__pikouNoteAction(' + JSON.stringify(n.action) + ')') });
     }
     if (items.length) Menu.buildFromTemplate(items).popup();
   });
@@ -264,6 +270,9 @@ handle('wp:saveDraft', async (post) => (await requireClient()).saveDraft(post));
 handle('wp:drafts', async () => (await requireClient()).listDrafts());
 handle('wp:getDraft', async (id) => (await requireClient()).getDraft(id));
 handle('wp:getNotes', async (id) => (await requireClient()).getNotes(id));
+handle('wp:addNote', async (note) => (await requireClient()).addNote(note));
+handle('wp:setNoteResolved', async (note) => (await requireClient()).setNoteResolved(note));
+handle('wp:saveContent', async (post) => (await requireClient()).saveContent(post));
 
 /* ---------- Photos HEIC (iPhone) : décodées ici, l'interface les convertit en JPEG ---------- */
 
